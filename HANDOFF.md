@@ -7,7 +7,7 @@ Last updated: 2026-12-03.
 
 ## What changed most recently (December 3, 2026)
 
-**Analytics tab** (`📈 Analytics`, nav tab `#tab-analytics-nav`, between Camp Snapshot and Families; all signed-in users).
+**Analytics tab** (`📈 Analytics`, nav tab `#tab-analytics-nav` with a green NEW badge, just above Utilities; all signed-in users).
 Compares two master sheets: **last season** (uploaded once on the tab; stored like the current master as
 `prior_master.dat` + `prior_master_meta.json`, local and S3, keys in `_PROTECTED_KEYS`) and the **upcoming
 season** (the master already saved in Utilities). The math lives in `analytics.py` (`compare_masters`,
@@ -92,7 +92,7 @@ details there are superseded here.
 - Subscription modal collapsed to two plans: Starter $29.99 and Unlimited $99.99.
 
 **Other**
-- One-time end-of-season pop-up ("Congratulations on a great camp season, and have a great final week!") shows once per user (localStorage key `el_congrats_2027final_<username>`). Remove once the season is over.
+- The one-time end-of-season congratulations pop-up was replaced (Dec 2026) by the **Season 2027 welcome** pop-up (`#welcome-overlay`, `maybeShowWelcome()`, localStorage key `el_welcome_2027_<username>`): a "Welcome to Camp Season 2027!" card listing five Analytics highlights, with **Show me Analytics** (closes and opens the Analytics tab) and **Maybe later**. Shows once per user per browser after sign-in. Swap the copy and bump the key for the next announcement.
 - Weather tile: the Open-Meteo fetch got a User-Agent, a 12 s timeout, a 30-minute in-memory cache, and a stale-forecast fallback. **Still unresolved**: after deploying, Bill reported the tile still says the forecast is unavailable on Render, so Render is likely blocking or throttling outbound calls to open-meteo. Next step is a different weather source or a small proxy.
 - FAQ was updated alongside every feature above (standing rule).
 

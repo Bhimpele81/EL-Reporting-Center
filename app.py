@@ -2585,13 +2585,20 @@ header{background:var(--brand);color:#fff;padding:0 2rem;display:flex;align-item
 #notice-box p{font-size:.9rem;color:#444;line-height:1.5;margin:0 0 .8rem}
 #notice-box .notice-btn{margin-top:.4rem;padding:.6rem 1.6rem;background:var(--brand);color:#fff;border:none;border-radius:8px;font-family:'Roboto Slab',serif;font-weight:700;font-size:.85rem;letter-spacing:.03em;text-transform:uppercase;cursor:pointer}
 #notice-box .notice-btn:hover{background:var(--brand-dark)}
-#congrats-overlay{position:fixed;inset:0;background:rgba(20,6,9,.72);backdrop-filter:blur(4px);z-index:10001;display:flex;align-items:center;justify-content:center;padding:1.5rem}
-#congrats-overlay.hidden{display:none}
-#congrats-box{background:#fff;border-radius:16px;padding:2.2rem 2rem 1.8rem;max-width:440px;width:94%;box-shadow:0 20px 60px rgba(0,0,0,.35);text-align:center;border-top:6px solid var(--gold)}
-#congrats-box .c-icon{font-size:2.8rem;margin-bottom:.6rem}
-#congrats-box h2{font-family:'Roboto Slab',serif;font-size:1.25rem;line-height:1.35;color:var(--brand);margin:0 0 1rem}
-#congrats-box .notice-btn{padding:.6rem 1.8rem;background:var(--brand);color:#fff;border:none;border-radius:8px;font-family:'Roboto Slab',serif;font-weight:700;font-size:.85rem;letter-spacing:.03em;text-transform:uppercase;cursor:pointer}
-#congrats-box .notice-btn:hover{background:var(--brand-dark)}
+#welcome-overlay{position:fixed;inset:0;background:rgba(20,6,9,.72);backdrop-filter:blur(4px);z-index:10001;display:flex;align-items:center;justify-content:center;padding:1.5rem;overflow-y:auto}
+#welcome-overlay.hidden{display:none}
+#welcome-box{background:#fff;border-radius:16px;padding:2rem 2rem 1.6rem;max-width:520px;width:94%;box-shadow:0 20px 60px rgba(0,0,0,.35);text-align:center;border-top:6px solid var(--gold);margin:auto}
+#welcome-box .c-icon{font-size:2.8rem;margin-bottom:.4rem}
+#welcome-box h2{font-family:'Roboto Slab',serif;font-size:1.35rem;line-height:1.3;color:var(--brand);margin:0 0 .4rem}
+#welcome-box .w-sub{color:#666;font-size:.9rem;margin:0 0 1.1rem}
+#welcome-box .w-list{text-align:left;margin:0 0 1.2rem;padding:0;list-style:none;display:grid;gap:.55rem}
+#welcome-box .w-list li{display:flex;gap:.7rem;align-items:flex-start;background:#faf6f7;border:1px solid #efe3e6;border-radius:10px;padding:.6rem .75rem;font-size:.86rem;line-height:1.4;color:#333}
+#welcome-box .w-list .w-ico{font-size:1.25rem;line-height:1.2;flex:0 0 auto}
+#welcome-box .w-list b{color:var(--brand)}
+#welcome-box .w-actions{display:flex;gap:.6rem;justify-content:center;flex-wrap:wrap}
+#welcome-box .notice-btn{padding:.6rem 1.6rem;background:var(--brand);color:#fff;border:none;border-radius:8px;font-family:'Roboto Slab',serif;font-weight:700;font-size:.85rem;letter-spacing:.03em;text-transform:uppercase;cursor:pointer}
+#welcome-box .notice-btn:hover{background:var(--brand-dark)}
+#welcome-box .w-later{padding:.6rem 1.1rem;background:#fff;color:#777;border:1px solid #ccd;border-radius:8px;font-family:'Roboto Slab',serif;font-weight:700;font-size:.8rem;letter-spacing:.03em;text-transform:uppercase;cursor:pointer}
 /* ---- Change-password modal ---- */
 #cpw-overlay{position:fixed;inset:0;background:rgba(20,6,9,.72);backdrop-filter:blur(4px);z-index:10001;display:flex;align-items:center;justify-content:center;padding:1.5rem}
 #cpw-overlay.hidden{display:none}
@@ -3208,12 +3215,23 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
   </div>
 </div>
 
-<!-- End-of-season congratulations (shows once per user) -->
-<div id="congrats-overlay" class="hidden">
-  <div id="congrats-box">
-    <div class="c-icon">🎉</div>
-    <h2>Congratulations on a great camp season, and have a great final week!</h2>
-    <button id="congrats-ok" class="notice-btn">Thank you</button>
+<!-- Season 2027 welcome with the new Analytics highlights (shows once per user) -->
+<div id="welcome-overlay" class="hidden">
+  <div id="welcome-box">
+    <div class="c-icon">🏕️</div>
+    <h2>Welcome to Camp Season 2027!</h2>
+    <p class="w-sub">The Operations Center has a new <b>📈 Analytics</b> tab to help plan the season. Here is what it can show you:</p>
+    <ul class="w-list">
+      <li><span class="w-ico">🔁</span><div><b>Who is coming back.</b> Upload last season's master sheet once and see camper and family retention, by camp, grade and bunk, against this year's registrations.</div></li>
+      <li><span class="w-ico">📣</span><div><b>Who to call.</b> A Lost &amp; New list of campers not yet signed up, with phone and email from Family Contacts and a one click CSV for outreach.</div></li>
+      <li><span class="w-ico">📅</span><div><b>How the summer is shaping up.</b> Campers per week, weeks per camper, day schedules, extended care and transportation, side by side with last year.</div></li>
+      <li><span class="w-ico">💲</span><div><b>What it is worth.</b> An estimated revenue comparison at today's rates, by camp and by returning versus new families.</div></li>
+      <li><span class="w-ico">🗺️</span><div><b>Where families live.</b> A Family Map with every household at its street address and bigger circles where more families are from.</div></li>
+    </ul>
+    <div class="w-actions">
+      <button id="welcome-go" class="notice-btn">Show me Analytics</button>
+      <button id="welcome-later" class="w-later">Maybe later</button>
+    </div>
   </div>
 </div>
 
@@ -3258,10 +3276,10 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
   <div class="tab active" data-tab="upload">📂 <span>Reports</span></div>
   <div class="tab" data-tab="payroll">🗓️ <span>Payroll</span></div>
   <div class="tab" data-tab="snap" id="tab-snap-nav">📸 <span>Camp Snapshot</span></div>
-  <div class="tab" data-tab="analytics" id="tab-analytics-nav">📈 <span>Analytics</span></div>
   <div class="tab" data-tab="families">👪 <span>Families</span></div>
   <div class="tab" data-tab="pricing" id="tab-pricing-nav">💲 <span>Pricing</span></div>
   <div class="tab" data-tab="pizzabeta" id="tab-pizzabeta-nav">🍕 <span>Pizza</span></div>
+  <div class="tab" data-tab="analytics" id="tab-analytics-nav">📈 <span>Analytics</span><span class="tab-badge" style="background:#2e7d32">NEW</span></div>
   <div class="tab" data-tab="config">⚙️ <span>Utilities</span></div>
   <div class="tab" data-tab="help">❓ <span>FAQs</span></div>
 </nav>
@@ -7090,16 +7108,21 @@ function maybeShowNotice() {
   overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
 }
 
-// One-time end-of-season congratulations, shown once per user account (per browser).
-function maybeShowCongrats() {
+// One-time Season 2027 welcome with the Analytics highlights, shown once per user account (per browser).
+function maybeShowWelcome() {
   if (!currentUser) return;
-  const KEY = 'el_congrats_2027final_' + (currentUser.username || '').toLowerCase();
+  const KEY = 'el_welcome_2027_' + (currentUser.username || '').toLowerCase();
   try { if (localStorage.getItem(KEY)) return; } catch(e) {}
-  const overlay = document.getElementById('congrats-overlay');
+  const overlay = document.getElementById('welcome-overlay');
   if (!overlay) return;
   const close = () => { overlay.classList.add('hidden'); try { localStorage.setItem(KEY, '1'); } catch(e) {} };
   overlay.classList.remove('hidden');
-  document.getElementById('congrats-ok').onclick = close;
+  document.getElementById('welcome-later').onclick = close;
+  document.getElementById('welcome-go').onclick = () => {
+    close();
+    const tab = document.querySelector('.tab[data-tab="analytics"]');
+    if (tab) tab.click();
+  };
   overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
 }
 
@@ -7248,7 +7271,7 @@ document.getElementById('usr-copy').addEventListener('click', async () => {
     document.getElementById('h-user-name').textContent = user.name || user.username;
     loadAllData();
     maybeShowNotice();
-    maybeShowCongrats();
+    maybeShowWelcome();
   }
 
   document.getElementById('show-register').addEventListener('click', () => {
