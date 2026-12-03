@@ -1,11 +1,45 @@
 # Project Handoff: EL Reporting Center (UI branded "Operations Center")
 
 Paste this file (or its key points) at the start of a new Claude Code session to restore context.
-Last updated: 2026-09-05.
+Last updated: 2026-12-03.
 
 ---
 
-## What changed most recently (June 19 to September 5, 2026)
+## What changed most recently (December 3, 2026)
+
+**Analytics tab** (`📈 Analytics`, nav tab `#tab-analytics-nav`, between Camp Snapshot and Families; all signed-in users).
+Compares two master sheets: **last season** (uploaded once on the tab; stored like the current master as
+`prior_master.dat` + `prior_master_meta.json`, local and S3, keys in `_PROTECTED_KEYS`) and the **upcoming
+season** (the master already saved in Utilities). The math lives in `analytics.py` (`compare_masters`,
+`lost_csv`), pure functions with no Flask dependency.
+- Matching: campers by normalized "Last, First"; families approximated by last name. Camp comes from the bunk
+  via `bunk_config` (`_camp_for`; unmapped bunks fall to "Other", blank to "Unassigned", FT CIT by name).
+- Labels: prior = saved `label` on upload, else a 4 digit year in the filename, else `pricing.season_label`;
+  current = year in the current master filename, else `pricing.proposed_label` (`_season_label_from`).
+- Revenue estimate (`_Pricer`): both seasons priced at today's `pricing.camp.tiers.Final` by week count,
+  times `day_mult` for 5/4/3 day schedules (rounded to `round_tuition`), Junior camps at `junior_pct`, FT CITs
+  at `cit_disc_pct` off; transport = `transport.2way[days]` x weeks for campers with a driver; extended care =
+  `extended.am/pm[time][days]` x weeks (time keys are `H:MM` from `am_time`/`pm_time`). Week counts outside
+  the tiers (under 4) are prorated from the nearest tier and counted as `prorated_campers`. No sibling, early
+  season or childcare rates. This is a comparison tool, not billing.
+- API: `GET/POST/DELETE /api/analytics/prior` (POST takes `file` + optional `label`, validated with
+  `is_master`), `GET /api/analytics` -> `{has_master, has_prior, meta, prior_meta, labels, headline,
+  retention_by_grade, current_by_grade, retention_by_bunk, by_camp, per_week, weeks_distribution, days_mix,
+  services, revenue, lost, new}` (or `error`), `GET /api/analytics/lost.csv`.
+- Client: `loadAnalytics(force)` fetches on first open and after a prior or current master upload
+  (`anLoaded` is reset in `uploadMaster` and `uploadPriorMaster`). Sub-tabs use their own `.an-subtab` /
+  `.an-view` classes (the snapshot handler is global, so sharing `.snap-subtab` would collide). Tables reuse
+  `.snap-tbl`; wrappers are `.an-wrap{width:0;min-width:100%;overflow-x:auto}` so a wide table scrolls instead
+  of widening the tab panel on phones.
+- FAQ: new "Analytics" section (three entries) between Camp Snapshot and Camper schedules. README updated.
+- Tested with Flask's test client on two synthetic 60 camper masters (15 dropped, 12 added): headline counts,
+  per table totals, tuition rules, CSV, auth gate, plus `node --check` on the inline script and Playwright
+  screenshots at 1280 and 390 px. Not yet run against a real camp export; the first real comparison is the
+  thing to sanity check (name matching on real spellings, and that every bunk maps to a camp).
+
+---
+
+## What changed June 19 to September 5, 2026
 
 Read this first; the older sections below describe the app as it stood in June and a few
 details there are superseded here.
@@ -184,5 +218,6 @@ b1510c5 Add Pizza Order Calculator tab (from Jeanette's request)
 - **Minicamp is flat**, not calculated: `pricing.camp.mini = {5:550, 4:485, 3:440}`, identical for Early Season and Regular; edited in the "Minicamp (flat rates)" table in Rate Settings.
 - Junior 4/3-day derive from the Junior 5-day rate × day factor (single rounding) in BOTH the Rate Sheet and Calculator, not 90% of the 2nd-Grade day-rate (that double-rounded).
 - **Family-contact reports**: build reports that source `families.json` (waiting on the real sample spreadsheet to finalize import column mapping + fields).
+- **Analytics follow-ups**: registration timing (needs a registration date column in the export), new families by zip (needs families data for the prior season too), and an optional admin override of the matched pairs when a camper's name is spelled differently across seasons.
 - Optional: disable self-registration (admin-only account creation); inline edit of username; trim `@domain` in the header too (currently only the master blue box does).
 - Password resets are intentionally **admin-driven** (no email provider). Self-service email reset was declined.

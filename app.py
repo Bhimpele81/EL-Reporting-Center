@@ -26,6 +26,7 @@ from flask import Flask, request, jsonify, send_file, render_template_string, se
 from werkzeug.security import generate_password_hash, check_password_hash
 
 from report_processor import process_report, load_bunk_config, save_bunk_config, is_master, parse_master, bunk_snapshot_data
+from analytics import compare_masters, lost_csv
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -175,6 +176,10 @@ MASTER_KEY        = "current_master.dat"
 MASTER_META_KEY   = "current_master_meta.json"
 LOCAL_MASTER      = os.path.join(UPLOAD_DIR, "current_master.dat")
 LOCAL_MASTER_META = os.path.join(UPLOAD_DIR, "current_master_meta.json")
+PRIOR_MASTER_KEY       = "prior_master.dat"          # last season's master (Analytics tab)
+PRIOR_MASTER_META_KEY  = "prior_master_meta.json"
+LOCAL_PRIOR_MASTER     = os.path.join(UPLOAD_DIR, "prior_master.dat")
+LOCAL_PRIOR_MASTER_META= os.path.join(UPLOAD_DIR, "prior_master_meta.json")
 PAYROLL_KEY       = "payroll.json"
 LOCAL_PAYROLL     = os.path.join(UPLOAD_DIR, "payroll.json")
 SEED_PATH         = os.path.join(BASE_DIR, "payroll_seed.json")
@@ -205,7 +210,7 @@ FAMILY_FIELDS     = ["last", "first", "family", "bunk",
                      "pu1_name", "pu1_auth", "pu2_name", "pu2_auth",
                      "pu3_name", "pu3_auth", "pu4_name", "pu4_auth"]
 _PROTECTED_KEYS   = {"bunk_config.json", CONFIG_META_KEY, MASTER_KEY, MASTER_META_KEY,
-                     PAYROLL_KEY, FAMILIES_KEY, USERS_KEY, SEASON_KEY, SCHEDULES_KEY, PRICING_KEY,
+                     PRIOR_MASTER_KEY, PRIOR_MASTER_META_KEY, PAYROLL_KEY, FAMILIES_KEY, USERS_KEY, SEASON_KEY, SCHEDULES_KEY, PRICING_KEY,
                      LOGINLOG_KEY}
 
 
@@ -290,6 +295,88 @@ def _load_master_meta() -> dict | None:
         except Exception:
             pass
     return None
+
+# --- Prior season master (Analytics tab): stored like the current master ---
+
+def _save_prior_master(file_bytes: bytes, filename: str, uploaded_by: str = "", label: str = "") -> dict:
+    meta = {
+        "filename":    filename or "prior master",
+        "uploaded_at": _now_eastern_stamp(),
+        "uploaded_by": uploaded_by or "",
+        "size":        len(file_bytes),
+        "label":       (label or "").strip(),
+    }
+    try:
+        with open(LOCAL_PRIOR_MASTER, "wb") as f:
+            f.write(file_bytes)
+        with open(LOCAL_PRIOR_MASTER_META, "w") as f:
+            json.dump(meta, f)
+    except Exception:
+        pass
+    if _s3:
+        try:
+            _s3.put_object(Bucket=S3_BUCKET, Key=PRIOR_MASTER_KEY, Body=file_bytes)
+            _s3.put_object(Bucket=S3_BUCKET, Key=PRIOR_MASTER_META_KEY,
+                           Body=json.dumps(meta).encode("utf-8"),
+                           ContentType="application/json")
+        except ClientError:
+            pass
+    return meta
+
+
+def _load_prior_master() -> bytes | None:
+    if _s3:
+        buf = _s3_get_file(PRIOR_MASTER_KEY)
+        if buf:
+            return buf.read()
+    if os.path.exists(LOCAL_PRIOR_MASTER):
+        try:
+            with open(LOCAL_PRIOR_MASTER, "rb") as f:
+                return f.read()
+        except Exception:
+            pass
+    return None
+
+
+def _load_prior_master_meta() -> dict | None:
+    if _s3:
+        buf = _s3_get_file(PRIOR_MASTER_META_KEY)
+        if buf:
+            try:
+                return json.load(buf)
+            except Exception:
+                pass
+    if os.path.exists(LOCAL_PRIOR_MASTER_META):
+        try:
+            with open(LOCAL_PRIOR_MASTER_META) as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return None
+
+
+def _clear_prior_master() -> None:
+    for p in (LOCAL_PRIOR_MASTER, LOCAL_PRIOR_MASTER_META):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    if _s3:
+        for key in (PRIOR_MASTER_KEY, PRIOR_MASTER_META_KEY):
+            try:
+                _s3.delete_object(Bucket=S3_BUCKET, Key=key)
+            except ClientError:
+                pass
+
+
+def _season_label_from(meta: dict | None, fallback: str) -> str:
+    """Label for a master: its saved label, else a 4-digit year in the filename, else fallback."""
+    meta = meta or {}
+    if meta.get("label"):
+        return str(meta["label"])
+    m = re.search(r"(20\d\d)", str(meta.get("filename") or ""))
+    return m.group(1) if m else fallback
+
 
 # ---------------------------------------------------------------------------
 # Payroll attendance (staff roster + daily check-ins) — persisted like config
@@ -1155,6 +1242,85 @@ def api_bunk_snapshot():
         "current_week": cur_week,   # 1-8 or null
         "current_day":  cur_day,    # 0=Mon..4=Fri or null
     })
+
+
+@app.route("/api/analytics/prior", methods=["GET"])
+def api_analytics_prior():
+    """Is a prior season master saved? (meta only)"""
+    meta = _load_prior_master_meta()
+    if meta and _load_prior_master() is not None:
+        return jsonify({"loaded": True, **meta})
+    return jsonify({"loaded": False})
+
+
+@app.route("/api/analytics/prior", methods=["POST"])
+def api_analytics_prior_save():
+    """Upload last season's master sheet for the Analytics comparison."""
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "No file uploaded."}), 400
+    file_bytes = f.read()
+    if not is_master(file_bytes):
+        return jsonify({"error": "That file doesn't look like a master sheet. "
+                                 "Check that it has the expected camper columns."}), 400
+    u = _current_user() or {}
+    meta = _save_prior_master(file_bytes, f.filename,
+                              uploaded_by=u.get("name") or u.get("username") or "",
+                              label=request.form.get("label", ""))
+    return jsonify({"loaded": True, **meta})
+
+
+@app.route("/api/analytics/prior", methods=["DELETE"])
+def api_analytics_prior_clear():
+    _clear_prior_master()
+    return jsonify({"loaded": False})
+
+
+def _analytics_payload() -> tuple:
+    """(data dict, http status). Compares the prior master to the current master."""
+    cur_meta = _load_master_meta() or {}
+    pri_meta = _load_prior_master_meta() or {}
+    cur_b = _load_master()
+    pri_b = _load_prior_master()
+    base = {"has_master": cur_b is not None, "has_prior": pri_b is not None,
+            "meta": {"filename": cur_meta.get("filename", ""), "uploaded_at": cur_meta.get("uploaded_at", ""),
+                     "uploaded_by": cur_meta.get("uploaded_by", "")},
+            "prior_meta": {"filename": pri_meta.get("filename", ""), "uploaded_at": pri_meta.get("uploaded_at", ""),
+                           "uploaded_by": pri_meta.get("uploaded_by", ""), "label": pri_meta.get("label", "")}}
+    if cur_b is None or pri_b is None:
+        return base, 200
+    try:
+        prior = parse_master(pri_b) or []
+        current = parse_master(cur_b) or []
+        config = _s3_load_config() or load_bunk_config(CONFIG_PATH)
+        families = _families_load().get("families", [])
+        pricing = _pricing_load()
+        data = compare_masters(prior, current, config, families, pricing,
+                               prior_label=_season_label_from(pri_meta, str(pricing.get("season_label") or "Last season")),
+                               current_label=_season_label_from(cur_meta, str(pricing.get("proposed_label") or "Upcoming season")))
+    except Exception as e:
+        base["error"] = str(e)
+        return base, 200
+    base.update(data)
+    return base, 200
+
+
+@app.route("/api/analytics", methods=["GET"])
+def api_analytics():
+    """Season-over-season comparison for the Analytics tab."""
+    data, status = _analytics_payload()
+    return jsonify(data), status
+
+
+@app.route("/api/analytics/lost.csv", methods=["GET"])
+def api_analytics_lost_csv():
+    """Lost campers (last season, not enrolled this season) as a CSV for outreach."""
+    data, _ = _analytics_payload()
+    if not data.get("lost") and (not data.get("has_prior") or not data.get("has_master")):
+        return jsonify({"error": "Upload both master sheets first."}), 404
+    label = re.sub(r"[^A-Za-z0-9]+", " ", str((data.get("labels") or {}).get("prior") or "prior")).strip()
+    return send_file(io.BytesIO(lost_csv(data).encode("utf-8-sig")), as_attachment=True,
+                     download_name=f"Lost campers {label}.csv", mimetype="text/csv")
 
 
 @app.route("/api/pizza-week-counts", methods=["GET"])
@@ -2353,6 +2519,23 @@ header{background:var(--brand);color:#fff;padding:0 2rem;display:flex;align-item
 .snap-tbl td.snap-l,.snap-tbl th.snap-l{text-align:left}
 .snap-tbl tr.snap-alt td{background:#f6f6f8}
 .snap-tbl tr.snap-total td{background:#fde9cf;font-weight:700}
+.an-subtabs{display:flex;gap:.4rem;margin-bottom:1rem;flex-wrap:wrap}
+.an-subtab{padding:.45rem .95rem;border:1px solid var(--border);border-radius:8px;background:#fff;color:#555;font-weight:600;font-size:.9rem;cursor:pointer}
+.an-subtab.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.an-view{display:none}.an-view.on{display:block}
+.an-kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:.7rem;margin-bottom:1.2rem}
+.an-kpi{background:#fff;border:1px solid var(--border);border-radius:10px;padding:.7rem .85rem}
+.an-kpi .an-k-label{font-size:.72rem;letter-spacing:.04em;text-transform:uppercase;color:#777;font-weight:600}
+.an-kpi .an-k-val{font-family:'Roboto Slab',serif;font-size:1.45rem;color:var(--brand);font-weight:700;line-height:1.25;margin:.15rem 0}
+.an-kpi .an-k-sub{font-size:.78rem;color:#666}
+.an-up{color:#2e7d32;font-weight:600}.an-down{color:#c0392b;font-weight:600}.an-flat{color:#888}
+.an-sec{margin:1.1rem 0 .4rem;font-family:'Roboto Slab',serif;font-size:1rem;color:var(--brand);font-weight:700}
+.an-note{font-size:.8rem;color:#666;margin:.3rem 0 .8rem}
+.an-wrap{overflow-x:auto;width:0;min-width:100%;margin-bottom:.6rem}
+.an-tools{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin:.4rem 0 .8rem}
+.an-prior-row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-bottom:.5rem;font-size:.85rem}
+.an-prior-row input[type=text]{padding:.4rem .55rem;border:1px solid var(--border);border-radius:8px;font-size:.85rem;width:110px}
+.an-btn{cursor:pointer;font-size:.78rem;color:#1A79BF;background:#fff;border:1px solid #b9d2ec;border-radius:6px;padding:.3rem .65rem;text-decoration:none}
 .snap-tbl th.snap-hl,.snap-tbl td.snap-hl{background:#dcecf9 !important}
 .snap-tbl th.snap-hl{background:#1A79BF !important}
 .snap-tbl .snap-sep{border-left:2px solid #9a9a9a}
@@ -2937,6 +3120,7 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
   <div class="tab active" data-tab="upload">📂 <span>Reports</span></div>
   <div class="tab" data-tab="payroll">🗓️ <span>Payroll</span></div>
   <div class="tab" data-tab="snap" id="tab-snap-nav">📸 <span>Camp Snapshot</span></div>
+  <div class="tab" data-tab="analytics" id="tab-analytics-nav">📈 <span>Analytics</span></div>
   <div class="tab" data-tab="families">👪 <span>Families</span></div>
   <div class="tab" data-tab="pricing" id="tab-pricing-nav">💲 <span>Pricing</span></div>
   <div class="tab" data-tab="pizzabeta" id="tab-pizzabeta-nav">🍕 <span>Pizza</span></div>
@@ -3174,6 +3358,43 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
     </div>
     <div class="snap-view on" id="snap-totals"></div>
     <div class="snap-view" id="snap-bunks"></div>
+  </div>
+</div>
+
+<!-- ===== ANALYTICS TAB ===== -->
+<div class="tab-panel" id="tab-analytics">
+  <div class="card">
+    <div class="card-hd">
+      <div>
+        <div class="card-title">Analytics</div>
+        <div class="card-hint">Compares <strong>last season's master sheet</strong> to the <strong>master sheet currently saved on the server</strong> (the upcoming season): retention, new and lost campers, enrollment by week, and an estimated revenue comparison.</div>
+      </div>
+    </div>
+    <div class="an-prior-row">
+      <span>Last season label:</span>
+      <input type="text" id="an-prior-label" placeholder="e.g. 2026" maxlength="24">
+      <span style="color:#888">(optional, used in column headers)</span>
+    </div>
+    <div class="drop-zone" id="an-prior-drop" style="padding:.75rem">
+      <input type="file" id="an-prior-file" accept=".csv,.xlsx,.xls">
+      <div class="drop-icon" style="font-size:1.4rem">🗂️</div>
+      <div class="drop-text"><strong>Click to choose</strong> or drag &amp; drop <strong>last season's</strong> master sheet</div>
+      <div class="drop-meta">Same format as the regular master sheet (.csv, .xlsx, .xls). The upcoming season is read from the master saved in Utilities.</div>
+    </div>
+    <div id="an-prior-msg" style="font-size:.82rem;margin-top:.5rem"></div>
+    <div class="snap-meta" id="an-meta" style="margin-top:.6rem"><span>📋</span><span style="flex:1">Loading…</span><button id="an-prior-clear" class="an-btn" style="display:none;color:#777;border-color:#ccd">Clear last season</button></div>
+    <div class="an-subtabs" id="an-subtabs" style="display:none">
+      <button class="an-subtab on" data-an="overview">Overview</button>
+      <button class="an-subtab" data-an="retention">Retention</button>
+      <button class="an-subtab" data-an="enroll">Enrollment</button>
+      <button class="an-subtab" data-an="revenue">Revenue</button>
+      <button class="an-subtab" data-an="campers">Lost &amp; New</button>
+    </div>
+    <div class="an-view on" id="an-overview"></div>
+    <div class="an-view" id="an-retention"></div>
+    <div class="an-view" id="an-enroll"></div>
+    <div class="an-view" id="an-revenue"></div>
+    <div class="an-view" id="an-campers"></div>
   </div>
 </div>
 
@@ -3511,6 +3732,47 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
       </div>
     </details>
 
+    <div class="help-sub">Analytics</div>
+
+    <details class="faq">
+      <summary>How do I compare last season to the upcoming season?</summary>
+      <div class="faq-body">
+        <p>Open the <strong>📈 Analytics</strong> tab. It compares two master sheets:</p>
+        <ul>
+          <li><strong>Upcoming season</strong>: the master sheet already saved in <strong>Utilities</strong>. Nothing extra to do.</li>
+          <li><strong>Last season</strong>: drop last season's master export into the upload box at the top of the tab. Type a short label first (for example <strong>2026</strong>) and it is used in the column headers. It is saved on the server, so you only upload it once; use <strong>Clear last season</strong> to remove it.</li>
+        </ul>
+        <p>Re-upload the upcoming master in Utilities as registrations come in and the Analytics numbers update on the next open.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>What do the Analytics numbers mean?</summary>
+      <div class="faq-body">
+        <p>Campers are matched across the two sheets by <strong>name</strong> (Last, First). Families are grouped by <strong>last name</strong>, which is close but not perfect for blended families.</p>
+        <ul>
+          <li><strong>Returned</strong>: on both sheets. <strong>Lost</strong>: on last season's sheet only. <strong>New</strong>: on the upcoming sheet only. <strong>Retention</strong> = returned divided by last season's count.</li>
+          <li><strong>Overview</strong>: headline tiles plus the by camp table. <strong>Retention</strong>: by last season's grade and bunk, and the upcoming season by grade split into returning vs new.</li>
+          <li><strong>Enrollment</strong>: campers per week (#1 to #8), weeks per camper, 5/4/3 day mix, and AM/PM extended care and transportation counts.</li>
+          <li><strong>Lost &amp; New</strong>: the camper lists. The lost list has a search box, phone and email from Family Contacts when available, and a <strong>Download CSV</strong> button for a call or email list.</li>
+        </ul>
+        <p>Early in registration the lost list is long because most families have not signed up yet. It gets more meaningful as the upcoming master fills in.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>How is the Analytics revenue estimate calculated?</summary>
+      <div class="faq-body">
+        <p>It is an <strong>estimate for comparison</strong>, not billing. Both seasons are priced at today's <strong>Regular (Final)</strong> rates from <strong>Pricing, Rate Settings</strong>, so a change in the total reflects enrollment, not a rate increase.</p>
+        <ul>
+          <li><strong>Tuition</strong>: the weeks tier for each camper's number of weeks, times the 5/4/3 day factor; Junior Camp bunks at the Junior percentage; FT CITs at the CIT discount.</li>
+          <li><strong>Transportation</strong>: the 2 way weekly rate times weeks for campers with a driver.</li>
+          <li><strong>Extended care</strong>: the AM and PM weekly fee for the camper's drop off and pick up time, times weeks.</li>
+        </ul>
+        <p>Sibling, early season and childcare rates are not applied. Campers with a week count outside the rate tiers (fewer than 4 weeks) are prorated from the nearest tier and counted in the note under the table.</p>
+      </div>
+    </details>
+
     <div class="help-sub">Camper schedules</div>
 
     <details class="faq">
@@ -3754,6 +4016,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
     if (tab.dataset.tab === 'payroll') renderPayroll();
     if (tab.dataset.tab === 'snap') loadBunkSnapshot();
+    if (tab.dataset.tab === 'analytics') loadAnalytics();
     if (tab.dataset.tab === 'families') loadFamiliesDir();
     if (tab.dataset.tab === 'pricing') loadPricing();
     if (tab.dataset.tab === 'pizzabeta') renderPizzaBeta();
@@ -3847,6 +4110,7 @@ async function uploadMaster(f) {
     loadMaster();
     snapRendered = false;   // repaint the Bunk Snapshot on next open (timestamp changed → re-fetch)
     famDirLoaded = false;   // master schedules/ages changed → refresh Families on next open
+    anLoaded = false;       // the upcoming-season side of Analytics changed
   } catch(e) { msg.style.color = '#c0392b'; msg.textContent = 'Network error: ' + e.message; }
 }
 masterDrop.addEventListener('dragover', e => { e.preventDefault(); masterDrop.classList.add('drag-over'); });
@@ -5155,6 +5419,237 @@ async function loadBunkSnapshot(force) {
     } catch(e) {}
   } catch(e) { if (!snapRendered) metaEl.innerHTML = '<span>⚠️</span><span>Could not load snapshot.</span>'; }
 }
+
+// ─────────────────────────────────────────────
+// Analytics tab (last season vs upcoming season)
+// ─────────────────────────────────────────────
+let anLoaded = false, anData = null, anLostFilter = '';
+
+document.querySelectorAll('.an-subtab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.an-subtab').forEach(b => b.classList.remove('on'));
+    document.querySelectorAll('.an-view').forEach(v => v.classList.remove('on'));
+    btn.classList.add('on');
+    document.getElementById('an-' + btn.dataset.an).classList.add('on');
+  });
+});
+
+const anNum = n => (n == null ? '' : Number(n).toLocaleString());
+const anMoney = n => (n == null ? '' : (n < 0 ? '-$' : '$') + Math.abs(Math.round(n)).toLocaleString());
+const anPct = p => (p == null ? '' : p.toFixed(1) + '%');
+function anDelta(n, money) {
+  if (n == null) return '';
+  const cls = n > 0 ? 'an-up' : n < 0 ? 'an-down' : 'an-flat';
+  const txt = (n > 0 ? '+' : '') + (money ? anMoney(n) : anNum(n));
+  return '<span class="' + cls + '">' + txt + '</span>';
+}
+function anDeltaPct(p) {
+  if (p == null) return '';
+  const cls = p > 0 ? 'an-up' : p < 0 ? 'an-down' : 'an-flat';
+  return '<span class="' + cls + '">' + (p > 0 ? '+' : '') + p.toFixed(1) + '%</span>';
+}
+function anKpi(label, val, sub) {
+  return '<div class="an-kpi"><div class="an-k-label">' + label + '</div><div class="an-k-val">' + val + '</div><div class="an-k-sub">' + (sub || '') + '</div></div>';
+}
+function anTbl(headers, rows, opts) {
+  opts = opts || {};
+  let h = '<div class="an-wrap"><table class="snap-tbl"><thead><tr>';
+  headers.forEach((x, i) => { h += '<th' + (i === 0 ? ' class="snap-l"' : '') + '>' + x + '</th>'; });
+  h += '</tr></thead><tbody>';
+  rows.forEach((r, ri) => {
+    const cls = (r.total ? 'snap-total' : (ri % 2 ? 'snap-alt' : ''));
+    h += '<tr' + (cls ? ' class="' + cls + '"' : '') + '>';
+    r.cells.forEach((c, i) => { h += '<td' + (i === 0 ? ' class="snap-l"' : '') + '>' + (c == null ? '' : c) + '</td>'; });
+    h += '</tr>';
+  });
+  h += '</tbody></table></div>';
+  return h;
+}
+
+async function loadAnalytics(force) {
+  const metaEl = document.getElementById('an-meta');
+  const clearBtn = document.getElementById('an-prior-clear');
+  const subtabs = document.getElementById('an-subtabs');
+  if (anLoaded && anData && !force) return;
+  metaEl.firstElementChild.nextElementSibling.textContent = 'Loading…';
+  let d;
+  try {
+    const res = await fetch('/api/analytics');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    d = await res.json();
+  } catch(e) {
+    metaEl.children[1].textContent = 'Could not load analytics.';
+    return;
+  }
+  anData = d; anLoaded = true;
+  const views = ['overview','retention','enroll','revenue','campers'];
+  const clearViews = () => views.forEach(v => { document.getElementById('an-' + v).innerHTML = ''; });
+  clearBtn.style.display = d.has_prior ? '' : 'none';
+  if (d.has_prior && d.prior_meta && d.prior_meta.label) document.getElementById('an-prior-label').value = d.prior_meta.label;
+  if (!d.has_master) {
+    metaEl.children[1].textContent = 'No upcoming-season master sheet saved yet. Upload one in Utilities, then come back here.';
+    subtabs.style.display = 'none'; clearViews(); return;
+  }
+  if (!d.has_prior) {
+    metaEl.children[1].textContent = 'Upcoming season master is saved. Upload last season\'s master sheet above to see the comparison.';
+    subtabs.style.display = 'none'; clearViews(); return;
+  }
+  if (d.error) {
+    metaEl.children[1].textContent = 'Could not compare the two sheets: ' + d.error;
+    subtabs.style.display = 'none'; clearViews(); return;
+  }
+  const pm = d.prior_meta || {}, cm = d.meta || {};
+  const who = s => (s || '').replace(/@.*$/, '');
+  const when = s => (s || '').replace(/\s*[A-Z]{2,4}\s*$/, '');
+  let txt = d.labels.prior + ': ' + (pm.filename || 'prior master');
+  if (when(pm.uploaded_at)) txt += ' (uploaded ' + when(pm.uploaded_at) + (who(pm.uploaded_by) ? ' by ' + who(pm.uploaded_by) : '') + ')';
+  txt += '  ·  ' + d.labels.current + ': ' + (cm.filename || 'current master');
+  if (when(cm.uploaded_at)) txt += ' (uploaded ' + when(cm.uploaded_at) + (who(cm.uploaded_by) ? ' by ' + who(cm.uploaded_by) : '') + ')';
+  metaEl.children[1].textContent = txt;
+  subtabs.style.display = '';
+  anRenderOverview(d); anRenderRetention(d); anRenderEnroll(d); anRenderRevenue(d); anRenderCampers(d);
+}
+
+function anRenderOverview(d) {
+  const h = d.headline, L = d.labels, R = d.revenue;
+  let out = '<div class="an-kpis">';
+  out += anKpi('Campers', anNum(h.prior_campers) + ' → ' + anNum(h.current_campers), anDelta(h.change) + (h.change_pct != null ? ' (' + anDeltaPct(h.change_pct) + ')' : '') + ' vs ' + famEsc(L.prior));
+  out += anKpi('Camper retention', anPct(h.retention_pct), anNum(h.returning) + ' of ' + anNum(h.prior_campers) + ' returned');
+  out += anKpi('New campers', anNum(h.new), anPct(h.new_pct) + ' of ' + famEsc(L.current));
+  out += anKpi('Lost campers', anNum(h.lost), 'enrolled ' + famEsc(L.prior) + ', not yet ' + famEsc(L.current));
+  out += anKpi('Family retention', anPct(h.family_retention_pct), anNum(h.returning_families) + ' of ' + anNum(h.prior_families) + ' families (by last name)');
+  out += anKpi('Families', anNum(h.prior_families) + ' → ' + anNum(h.current_families), anNum(h.new_families) + ' new, ' + anNum(h.lost_families) + ' lost');
+  out += anKpi('Avg weeks per camper', h.prior_avg_weeks + ' → ' + h.current_avg_weeks, anDelta(Math.round((h.current_avg_weeks - h.prior_avg_weeks) * 100) / 100) + ' weeks');
+  out += anKpi('Camper weeks', anNum(h.prior_camper_weeks) + ' → ' + anNum(h.current_camper_weeks), anDelta(h.current_camper_weeks - h.prior_camper_weeks));
+  if (R && R.has_rates) out += anKpi('Est. revenue', anMoney(R.prior_total) + ' → ' + anMoney(R.current_total), anDelta(R.change, true) + (R.change_pct != null ? ' (' + anDeltaPct(R.change_pct) + ')' : ''));
+  out += '</div>';
+  out += '<div class="an-sec">By camp</div>';
+  const rows = d.by_camp.map(c => ({cells: [famEsc(c.camp), anNum(c.prior), anNum(c.returned), anNum(c.lost), anPct(c.rate), anNum(c.new), anNum(c.current), anDelta(c.change)]}));
+  rows.push({total: true, cells: ['Total', anNum(h.prior_campers), anNum(h.returning), anNum(h.lost), anPct(h.retention_pct), anNum(h.new), anNum(h.current_campers), anDelta(h.change)]});
+  out += anTbl(['Camp', L.prior, 'Returned', 'Lost', 'Retention', 'New', L.current, 'Change'], rows);
+  out += '<div class="an-note">Campers are matched across seasons by name. "Returned" and "Lost" count by the camp the camper was in last season; "New" by this season\'s camp.</div>';
+  document.getElementById('an-overview').innerHTML = out;
+}
+
+function anRenderRetention(d) {
+  const L = d.labels, h = d.headline;
+  let out = '<div class="an-sec">Retention by last season\'s grade</div>';
+  let rows = d.retention_by_grade.map(g => ({cells: [famEsc(g.grade), anNum(g.prior), anNum(g.returned), anNum(g.lost), anPct(g.rate)]}));
+  rows.push({total: true, cells: ['Total', anNum(h.prior_campers), anNum(h.returning), anNum(h.lost), anPct(h.retention_pct)]});
+  out += anTbl(['Grade (' + L.prior + ')', 'Campers', 'Returned', 'Lost', 'Retention'], rows);
+  out += '<div class="an-note">Grade is the camper\'s grade as listed on last season\'s sheet. A low rate in the top grade is normal aging out; a dip in the middle is worth a look.</div>';
+  out += '<div class="an-sec">' + famEsc(L.current) + ' by grade: returning vs new</div>';
+  rows = d.current_by_grade.map(g => ({cells: [famEsc(g.grade), anNum(g.returning), anNum(g.new), anNum(g.current), g.current ? anPct(100 * g.new / g.current) : '']}));
+  rows.push({total: true, cells: ['Total', anNum(h.returning), anNum(h.new), anNum(h.current_campers), anPct(h.new_pct)]});
+  out += anTbl(['Grade (' + L.current + ')', 'Returning', 'New', 'Total', 'New share'], rows);
+  out += '<div class="an-sec">Retention by last season\'s bunk</div>';
+  rows = d.retention_by_bunk.map(b => ({cells: [famEsc(b.bunk), anNum(b.prior), anNum(b.returned), anNum(b.lost), anPct(b.rate)]}));
+  out += anTbl(['Bunk (' + L.prior + ')', 'Campers', 'Returned', 'Lost', 'Retention'], rows);
+  document.getElementById('an-retention').innerHTML = out;
+}
+
+function anRenderEnroll(d) {
+  const L = d.labels, h = d.headline;
+  let out = '<div class="an-sec">Campers per week</div>';
+  const wk = d.per_week;
+  const hdr = ['', ...wk.map(w => '#' + w.week), 'Camper weeks'];
+  const rows = [
+    {cells: [famEsc(L.prior), ...wk.map(w => anNum(w.prior)), anNum(h.prior_camper_weeks)]},
+    {cells: [famEsc(L.current), ...wk.map(w => anNum(w.current)), anNum(h.current_camper_weeks)]},
+    {total: true, cells: ['Change', ...wk.map(w => anDelta(w.change)), anDelta(h.current_camper_weeks - h.prior_camper_weeks)]},
+  ];
+  out += anTbl(hdr, rows);
+  out += '<div class="an-sec">Weeks per camper</div>';
+  let r2 = d.weeks_distribution.map(x => ({cells: [x.weeks + (x.weeks === 1 ? ' week' : ' weeks'), anNum(x.prior), anNum(x.current), anDelta(x.current - x.prior)]}));
+  r2.push({total: true, cells: ['Average', h.prior_avg_weeks, h.current_avg_weeks, anDelta(Math.round((h.current_avg_weeks - h.prior_avg_weeks) * 100) / 100)]});
+  out += anTbl(['Enrolled for', L.prior, L.current, 'Change'], r2);
+  out += '<div class="an-sec">Days per week</div>';
+  let r3 = d.days_mix.map(x => ({cells: [x.days, anNum(x.prior) + ' (' + anPct(x.prior_pct) + ')', anNum(x.current) + ' (' + anPct(x.current_pct) + ')', anDelta(x.current - x.prior)]}));
+  out += anTbl(['Schedule', L.prior, L.current, 'Change'], r3);
+  out += '<div class="an-sec">Extended care and transportation</div>';
+  const S = d.services;
+  const srow = (label, s) => ({cells: [label, anNum(s.prior) + ' (' + anPct(s.prior_pct) + ')', anNum(s.current) + ' (' + anPct(s.current_pct) + ')', anDelta(s.current - s.prior)]});
+  out += anTbl(['Service', L.prior, L.current, 'Change'], [srow('AM extended care', S.am), srow('PM extended care', S.pm), srow('Transportation (has a driver)', S.transport)]);
+  document.getElementById('an-enroll').innerHTML = out;
+}
+
+function anRenderRevenue(d) {
+  const L = d.labels, R = d.revenue, h = d.headline;
+  let out = '';
+  if (!R || !R.has_rates) {
+    document.getElementById('an-revenue').innerHTML = '<div class="an-note">No camp tuition rates found. Set them in Pricing, Rate Settings, to see the revenue estimate.</div>';
+    return;
+  }
+  out += '<div class="an-kpis">';
+  out += anKpi('Est. total', anMoney(R.prior_total) + ' → ' + anMoney(R.current_total), anDelta(R.change, true) + (R.change_pct != null ? ' (' + anDeltaPct(R.change_pct) + ')' : ''));
+  out += anKpi('Avg tuition per camper', anMoney(R.prior_avg_tuition) + ' → ' + anMoney(R.current_avg_tuition), anDelta(R.current_avg_tuition - R.prior_avg_tuition, true));
+  out += anKpi('Tuition from returning', anMoney(R.returning_tuition), anNum(h.returning) + ' campers');
+  out += anKpi('Tuition from new', anMoney(R.new_tuition), anNum(h.new) + ' campers');
+  out += anKpi('Tuition lost', anMoney(R.lost_tuition), anNum(h.lost) + ' campers from ' + famEsc(L.prior));
+  out += '</div>';
+  out += '<div class="an-sec">Estimated revenue by line</div>';
+  const line = (label, a, b) => ({cells: [label, anMoney(a), anMoney(b), anDelta(b - a, true), a ? anDeltaPct(100 * (b - a) / a) : '']});
+  out += anTbl(['Line', L.prior, L.current, 'Change', '%'], [
+    line('Camp tuition', R.prior_tuition, R.current_tuition),
+    line('Transportation', R.prior_transport, R.current_transport),
+    line('Extended care', R.prior_extended, R.current_extended),
+    Object.assign(line('Total', R.prior_total, R.current_total), {total: true}),
+  ]);
+  out += '<div class="an-sec">Estimated tuition by camp</div>';
+  const rows = d.by_camp.map(c => ({cells: [famEsc(c.camp), anMoney(c.prior_rev), anMoney(c.current_rev), anDelta(c.rev_change, true), c.prior_rev ? anDeltaPct(100 * c.rev_change / c.prior_rev) : '']}));
+  rows.push({total: true, cells: ['Total', anMoney(R.prior_tuition), anMoney(R.current_tuition), anDelta(R.current_tuition - R.prior_tuition, true), R.prior_tuition ? anDeltaPct(100 * (R.current_tuition - R.prior_tuition) / R.prior_tuition) : '']});
+  out += anTbl(['Camp', L.prior, L.current, 'Change', '%'], rows);
+  out += '<div class="an-note"><strong>How this is estimated.</strong> Both seasons are priced at today\'s Regular (Final) rates from Pricing, Rate Settings, so the change reflects enrollment, not rate increases. Tuition = the weeks tier for each camper\'s number of weeks, times the day factor for 5, 4 or 3 day schedules, with Junior Camp at the Junior percentage and FT CITs at the CIT discount. Transportation = the 2 way weekly rate times weeks for campers with a driver. Extended care = the AM and PM weekly fee for the camper\'s drop off and pick up times times weeks. Sibling, early season and childcare rates are not applied.' + (R.prorated_campers ? ' ' + anNum(R.prorated_campers) + ' camper' + (R.prorated_campers === 1 ? '' : 's') + ' had a week count outside the rate tiers and were prorated from the nearest tier.' : '') + '</div>';
+  document.getElementById('an-revenue').innerHTML = out;
+}
+
+function anRenderCampers(d) {
+  const L = d.labels;
+  const f = anLostFilter.trim().toLowerCase();
+  const lost = d.lost.filter(x => !f || (x.name + ' ' + x.bunk + ' ' + x.camp).toLowerCase().includes(f));
+  let out = '<div class="an-sec">Lost campers: on ' + famEsc(L.prior) + ', not on ' + famEsc(L.current) + ' (' + anNum(d.lost.length) + ')</div>';
+  out += '<div class="an-tools"><input type="text" class="snap-search" id="an-lost-search" placeholder="Search name, bunk, camp…" value="' + famEsc(anLostFilter) + '" style="margin:0;max-width:300px"><a class="an-btn" href="/api/analytics/lost.csv">⬇ Download CSV</a></div>';
+  out += anTbl(['Camper', 'Bunk (' + L.prior + ')', 'Camp', 'Grade', 'Age', 'Weeks', 'Est. tuition', 'Phone', 'Email'],
+    lost.map(x => ({cells: [famEsc(x.name), famEsc(x.bunk), famEsc(x.camp), famEsc(x.grade), famEsc(x.age), anNum(x.weeks), anMoney(x.tuition), famEsc(x.phone), famEsc(x.email)]})));
+  out += '<div class="an-note">Phone and email come from Family Contacts when the camper or a sibling is still on file. Lost means not on the upcoming master yet; many of these simply have not registered.</div>';
+  out += '<div class="an-sec">New campers: on ' + famEsc(L.current) + ', not on ' + famEsc(L.prior) + ' (' + anNum(d.new.length) + ')</div>';
+  out += anTbl(['Camper', 'Bunk (' + L.current + ')', 'Camp', 'Grade', 'Age', 'Weeks', 'Est. tuition', 'Sibling of returning family'],
+    d.new.map(x => ({cells: [famEsc(x.name), famEsc(x.bunk), famEsc(x.camp), famEsc(x.grade), famEsc(x.age), anNum(x.weeks), anMoney(x.tuition), x.sibling_returning ? 'Yes' : '']})));
+  document.getElementById('an-campers').innerHTML = out;
+  const inp = document.getElementById('an-lost-search');
+  if (inp) inp.addEventListener('input', e => { anLostFilter = e.target.value; const pos = e.target.selectionStart; anRenderCampers(anData); const n = document.getElementById('an-lost-search'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } });
+}
+
+// Upload / clear last season's master
+const anPriorDrop = document.getElementById('an-prior-drop');
+const anPriorFile = document.getElementById('an-prior-file');
+async function uploadPriorMaster(f) {
+  const msg = document.getElementById('an-prior-msg');
+  if (!f) return;
+  msg.style.color = '#666'; msg.textContent = 'Uploading…';
+  const fd = new FormData(); fd.append('file', f);
+  fd.append('label', document.getElementById('an-prior-label').value || '');
+  try {
+    const res = await fetch('/api/analytics/prior', {method: 'POST', body: fd});
+    const d = await res.json();
+    if (!res.ok || d.error) { msg.style.color = '#c0392b'; msg.textContent = d.error || 'Upload failed.'; return; }
+    msg.style.color = '#2e7d32'; msg.textContent = '✓ Last season\'s master saved.';
+    anLoaded = false; loadAnalytics(true);
+  } catch(e) { msg.style.color = '#c0392b'; msg.textContent = 'Network error: ' + e.message; }
+}
+anPriorDrop.addEventListener('dragover', e => { e.preventDefault(); anPriorDrop.classList.add('drag-over'); });
+anPriorDrop.addEventListener('dragleave', () => anPriorDrop.classList.remove('drag-over'));
+anPriorDrop.addEventListener('drop', e => {
+  e.preventDefault(); anPriorDrop.classList.remove('drag-over');
+  if (e.dataTransfer.files[0]) uploadPriorMaster(e.dataTransfer.files[0]);
+});
+anPriorFile.addEventListener('change', e => { if (e.target.files[0]) uploadPriorMaster(e.target.files[0]); e.target.value = ''; });
+document.getElementById('an-prior-clear').addEventListener('click', async () => {
+  if (!confirm('Remove last season\'s master sheet from the server?')) return;
+  try { await fetch('/api/analytics/prior', {method: 'DELETE'}); } catch(e) {}
+  document.getElementById('an-prior-msg').textContent = '';
+  anLoaded = false; loadAnalytics(true);
+});
 
 function renderSnapMeta(m) {
   const who = (m.uploaded_by || '').replace(/@.*$/, '');

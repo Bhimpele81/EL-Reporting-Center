@@ -64,6 +64,7 @@ Staff data is seeded from `payroll_seed.json` and stored in `payroll.json` (serv
 
 - **Run Report** tab — report picker (camp reports + a **Labels** section), week selector, master-sheet management, recent reports, and a weather/calendar card.
 - **Bunks & Camps** tab — edit the camp/bunk/group configuration inline (saved to `bunk_config.json`).
+- **Analytics** tab: compares last season's master sheet (uploaded once on the tab, stored as `prior_master.dat`) to the master currently saved on the server (the upcoming season). Campers are matched by name, families by last name. Five sub-tabs: **Overview** (headline tiles plus a by camp table), **Retention** (by last season's grade and bunk; upcoming season by grade split returning vs new), **Enrollment** (campers per week #1 to #8, weeks per camper, 5/4/3 day mix, AM/PM extended care and transportation counts), **Revenue** (estimate for both seasons at today's Regular rates from Pricing so the change reflects enrollment, not rate increases: tuition by weeks tier and day factor, Junior percentage, CIT discount, transportation and extended care; sibling, early season and childcare rates are not applied) and **Lost & New** (camper lists with search, Family Contacts phone/email when on file, and a lost campers CSV download for outreach).
 - Password gate for basic access control; pricing modal.
 
 ---
@@ -80,6 +81,9 @@ Staff data is seeded from `payroll_seed.json` and stored in `payroll.json` (serv
 | `/api/files/<filename>` | GET | Fetch a stored report file |
 | `/api/master` | GET / DELETE | Saved master-sheet info / remove it |
 | `/api/master/download` | GET | Download the saved master sheet |
+| `/api/analytics/prior` | GET / POST / DELETE | Last season's master sheet for Analytics (meta / upload with optional `label` / remove) |
+| `/api/analytics` | GET | Season-over-season comparison (retention, enrollment, revenue estimate, lost and new lists) |
+| `/api/analytics/lost.csv` | GET | Lost campers list as a CSV |
 | `/api/config` | GET / POST | Read / save bunk & camp configuration |
 | `/api/payroll` | GET | Load payroll staff, checks, days, lock state |
 | `/api/payroll/check` | POST | Set a day / extra-column cell state |
