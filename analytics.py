@@ -3,14 +3,13 @@ Season-over-season analytics for the Analytics tab.
 
 compare_masters() takes two parsed master sheets (see report_processor.parse_master):
 the prior season and the upcoming season (the master currently saved on the server),
-and returns a JSON-ready dict with retention, growth, enrollment shape, an estimated
-revenue comparison, and the lost / new camper lists.
+and returns a JSON-ready dict with retention, growth, enrollment shape, and the
+lost / new camper lists.
 
 Campers are matched across seasons by name ("Last, First", case and punctuation
-insensitive). Families are approximated by last name. Revenue is an estimate built
-from the Rate Sheet's Regular (Final) tuition, before sibling and early season
-discounts, so both seasons are priced at the same rates and the comparison is
-apples to apples.
+insensitive). Families are approximated by last name. There is deliberately no
+revenue estimate: tuition depends on discounts and arrangements the master does
+not carry, so any figure would mislead.
 """
 
 import re
@@ -117,102 +116,12 @@ def _camp_for(rec: dict, bunk_camp: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Revenue estimate (mirrors the Rate Sheet's Regular tuition rules)
-# ---------------------------------------------------------------------------
-
-class _Pricer:
-    def __init__(self, pricing: dict):
-        pricing = pricing or {}
-        camp = pricing.get("camp") or {}
-        tiers = camp.get("tiers") or {}
-        self.final = {str(k): float(v or 0) for k, v in (tiers.get("Final") or {}).items()}
-        self.mini = {str(k): float(v or 0) for k, v in (camp.get("mini") or {}).items()}
-        self.day_mult = {str(k): float(v) for k, v in (camp.get("day_mult") or {"5": 1, "4": .88, "3": .8}).items()}
-        a = pricing.get("assumptions") or {}
-        self.junior_f = float(a.get("junior_pct", 90) or 90) / 100.0
-        self.cit_f = 1 - float(a.get("cit_disc_pct", 33) or 33) / 100.0
-        self.round_t = float(a.get("round_tuition", 25) or 25)
-        self.transport = {str(k): float(v or 0) for k, v in ((pricing.get("transport") or {}).get("2way") or {}).items()}
-        ext = pricing.get("extended") or {}
-        self.ext_am = ext.get("am") or {}
-        self.ext_pm = ext.get("pm") or {}
-        # Numeric week tiers available (4..8 by default)
-        self.week_tiers = sorted(int(k) for k in self.final if k.isdigit())
-        self.has_rates = bool(self.week_tiers)
-
-    def _rt(self, x: float) -> float:
-        step = self.round_t or 1
-        return round(x / step) * step
-
-    def _days_key(self, rec: dict) -> str:
-        n = _days_count(rec)
-        return "5" if n >= 5 else ("4" if n == 4 else "3")
-
-    def _base_5day(self, n_weeks: int) -> tuple:
-        """(Regular 5-day tuition for n weeks, prorated flag)."""
-        if n_weeks <= 0:
-            return 0.0, False
-        if str(n_weeks) in self.final:
-            return self.final[str(n_weeks)], False
-        if self.week_tiers:
-            lo = self.week_tiers[0]
-            if n_weeks < lo:
-                # Shorter than the shortest tier: price at the shortest tier's weekly rate.
-                return self.final[str(lo)] / lo * n_weeks, True
-            hi = self.week_tiers[-1]
-            return self.final[str(hi)] / hi * n_weeks, True
-        return 0.0, True
-
-    def tuition(self, rec: dict, camp: str) -> tuple:
-        """(estimated Regular tuition, prorated flag) for one camper."""
-        n = _weeks_count(rec)
-        if n == 0 or not self.has_rates:
-            return 0.0, False
-        base5, prorated = self._base_5day(n)
-        dk = self._days_key(rec)
-        mult = self.day_mult.get(dk, 1.0)
-        cl = (camp or "").lower()
-        if cl.startswith("junior"):
-            j5 = self._rt(self.junior_f * base5)
-            t = j5 if dk == "5" else self._rt(j5 * mult)
-        else:
-            t = base5 if dk == "5" else self._rt(base5 * mult)
-            if cl.startswith("ft cit"):
-                t = self._rt(self.cit_f * t)
-        return float(t), prorated
-
-    def transport_fee(self, rec: dict) -> float:
-        if not (rec.get("driver") or "").strip():
-            return 0.0
-        n = _weeks_count(rec)
-        return self.transport.get(self._days_key(rec), 0.0) * n
-
-    def extended_fee(self, rec: dict) -> float:
-        n = _weeks_count(rec)
-        if n == 0:
-            return 0.0
-        dk = self._days_key(rec)
-        total = 0.0
-        am = _time_label(rec.get("am_time"))
-        pm = _time_label(rec.get("pm_time"))
-        if am:
-            row = self.ext_am.get(am) or self.ext_am.get(am.replace(":00", "")) or {}
-            total += float(row.get(dk, 0) or 0) * n
-        if pm:
-            row = self.ext_pm.get(pm) or {}
-            total += float(row.get(dk, 0) or 0) * n
-        return total
-
-
-# ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
 def compare_masters(prior: list, current: list, config: dict, families: list | None,
-                    pricing: dict | None, prior_label: str = "Last season",
-                    current_label: str = "Upcoming season") -> dict:
+                    prior_label: str = "Last season", current_label: str = "Upcoming season") -> dict:
     bunk_camp = _bunk_camp_map(config)
-    pricer = _Pricer(pricing)
     # Staff Transport rows are staff, not campers: drop them from both seasons.
     staff_prior = sum(1 for r in (prior or []) if is_staff_transport(r))
     staff_current = sum(1 for r in (current or []) if is_staff_transport(r))
@@ -309,7 +218,7 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
 
     # ---- By camp (both seasons) ----
     camps = defaultdict(lambda: {"prior": 0, "returned": 0, "aged_out": 0, "current": 0, "returning": 0,
-                                 "new": 0, "prior_rev": 0.0, "current_rev": 0.0})
+                                 "new": 0})
     for k, r in p_by.items():
         c = _camp_for(r, bunk_camp)
         camps[c]["prior"] += 1
@@ -326,45 +235,6 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
     def _camp_sort(name):
         return (camp_order.index(name) if name in camp_order else len(camp_order), name)
 
-    # ---- Revenue estimate ----
-    prorated = 0
-    rev = {"prior_tuition": 0.0, "current_tuition": 0.0,
-           "prior_transport": 0.0, "current_transport": 0.0,
-           "prior_extended": 0.0, "current_extended": 0.0,
-           "returning_tuition": 0.0, "new_tuition": 0.0, "lost_tuition": 0.0}
-    p_tui = {}
-    for k, r in p_by.items():
-        c = _camp_for(r, bunk_camp)
-        t, pr = pricer.tuition(r, c)
-        prorated += int(pr)
-        p_tui[k] = t
-        rev["prior_tuition"] += t
-        rev["prior_transport"] += pricer.transport_fee(r)
-        rev["prior_extended"] += pricer.extended_fee(r)
-        camps[c]["prior_rev"] += t
-        if k in lost_keys:
-            rev["lost_tuition"] += t
-    c_tui = {}
-    for k, r in c_by.items():
-        c = _camp_for(r, bunk_camp)
-        t, pr = pricer.tuition(r, c)
-        prorated += int(pr)
-        c_tui[k] = t
-        rev["current_tuition"] += t
-        rev["current_transport"] += pricer.transport_fee(r)
-        rev["current_extended"] += pricer.extended_fee(r)
-        camps[c]["current_rev"] += t
-        rev["returning_tuition" if k in returning_keys else "new_tuition"] += t
-    rev = {k: round(v) for k, v in rev.items()}
-    rev["prior_total"] = rev["prior_tuition"] + rev["prior_transport"] + rev["prior_extended"]
-    rev["current_total"] = rev["current_tuition"] + rev["current_transport"] + rev["current_extended"]
-    rev["change"] = rev["current_total"] - rev["prior_total"]
-    rev["change_pct"] = _pct(rev["change"], rev["prior_total"])
-    rev["prorated_campers"] = prorated
-    rev["has_rates"] = pricer.has_rates
-    rev["prior_avg_tuition"] = round(rev["prior_tuition"] / len(p_keys)) if p_keys else 0
-    rev["current_avg_tuition"] = round(rev["current_tuition"] / len(c_keys)) if c_keys else 0
-
     by_camp = []
     for name in sorted(camps, key=_camp_sort):
         a = camps[name]
@@ -372,9 +242,7 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
         by_camp.append({"camp": name, "prior": a["prior"], "returned": a["returned"], "aged_out": a["aged_out"],
                         "lost": eligible - a["returned"], "rate": _pct(a["returned"], eligible),
                         "current": a["current"], "returning": a["returning"], "new": a["new"],
-                        "change": a["current"] - a["prior"],
-                        "prior_rev": round(a["prior_rev"]), "current_rev": round(a["current_rev"]),
-                        "rev_change": round(a["current_rev"] - a["prior_rev"])})
+                        "change": a["current"] - a["prior"]})
 
     # ---- Enrollment shape ----
     per_week = []
@@ -417,8 +285,7 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
         phone, email = _contact(k, r.get("name"))
         lost.append({"name": r.get("name", ""), "bunk": r.get("bunk", ""),
                      "camp": _camp_for(r, bunk_camp), "grade": r.get("grade", ""),
-                     "age": _age(r), "weeks": _weeks_count(r),
-                     "tuition": round(p_tui.get(k, 0)), "phone": phone, "email": email})
+                     "age": _age(r), "weeks": _weeks_count(r), "phone": phone, "email": email})
     lost.sort(key=lambda x: (_bunk_sort(x["bunk"]), x["name"].lower()))
     new = []
     for k in new_keys:
@@ -426,7 +293,6 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
         new.append({"name": r.get("name", ""), "bunk": r.get("bunk", ""),
                     "camp": _camp_for(r, bunk_camp), "grade": r.get("grade", ""),
                     "age": _age(r), "weeks": _weeks_count(r),
-                    "tuition": round(c_tui.get(k, 0)),
                     "sibling_returning": _last_name(r.get("name")) in p_fams})
     new.sort(key=lambda x: (_bunk_sort(x["bunk"]), x["name"].lower()))
 
@@ -441,7 +307,6 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
         "weeks_distribution": dist,
         "days_mix": days,
         "services": services,
-        "revenue": rev,
         "lost": lost,
         "new": new,
     }
@@ -720,8 +585,7 @@ def lost_csv(data: dict) -> str:
     import io
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Camper", "Bunk", "Camp", "Grade", "Age", "Weeks", "Est. tuition", "Phone", "Email"])
+    w.writerow(["Camper", "Bunk", "Camp", "Grade", "Age", "Weeks", "Phone", "Email"])
     for r in data.get("lost", []):
-        w.writerow([r["name"], r["bunk"], r["camp"], r["grade"], r["age"], r["weeks"],
-                    r["tuition"], r["phone"], r["email"]])
+        w.writerow([r["name"], r["bunk"], r["camp"], r["grade"], r["age"], r["weeks"], r["phone"], r["email"]])
     return buf.getvalue()

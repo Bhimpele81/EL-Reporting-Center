@@ -19,22 +19,19 @@ season** (the master already saved in Utilities). The math lives in `analytics.p
   sheet and the new export has not been uploaded yet. Order matters: copy first, then upload the new export.
 - Two counting rules from Bill (Dec 2026): **Staff Transport** rows are staff who ride the bus, dropped from
   both masters before anything is counted (`is_staff_transport`; `staff_excluded_prior/current` in the
-  headline). **Last season's FT CITs aged out** (`is_ft_cit`): they stay in last season's camper count and
-  revenue, but are not lost and not in the retention denominator (`eligible_prior` = prior minus
+  headline). **Last season's FT CITs aged out** (`is_ft_cit`): they stay in last season's camper count,
+  but are not lost and not in the retention denominator (`eligible_prior` = prior minus
   `aged_out`; retention = returning / eligible; by camp has an Aged out column; grade and bunk retention
   tables and the lost list skip them; a family whose only campers aged out is not an eligible family).
 - Labels: prior = saved `label` on upload, else a 4 digit year in the filename, else `pricing.season_label`;
   current = year in the current master filename, else `pricing.proposed_label` (`_season_label_from`).
-- Revenue estimate (`_Pricer`): both seasons priced at today's `pricing.camp.tiers.Final` by week count,
-  times `day_mult` for 5/4/3 day schedules (rounded to `round_tuition`), Junior camps at `junior_pct`, FT CITs
-  at `cit_disc_pct` off; transport = `transport.2way[days]` x weeks for campers with a driver; extended care =
-  `extended.am/pm[time][days]` x weeks (time keys are `H:MM` from `am_time`/`pm_time`). Week counts outside
-  the tiers (under 4) are prorated from the nearest tier and counted as `prorated_campers`. No sibling, early
-  season or childcare rates. This is a comparison tool, not billing.
+- **No revenue estimate.** One shipped briefly (Regular rates times weeks and days) and Bill had it removed
+  on Dec 3, 2026: discounts and family arrangements are not in the master, so any figure misleads. Do not
+  bring it back without a billing export to drive it.
 - API: `GET/POST/DELETE /api/analytics/prior` (POST takes `file` + optional `label`, validated with
   `is_master`), `GET /api/analytics` -> `{has_master, has_prior, meta, prior_meta, labels, headline,
   retention_by_grade, current_by_grade, retention_by_bunk, by_camp, per_week, weeks_distribution, days_mix,
-  services, revenue, lost, new}` (or `error`), `GET /api/analytics/lost.csv`.
+  services, lost, new}` (or `error`), `GET /api/analytics/lost.csv`.
 - Client: `loadAnalytics(force)` fetches on first open and after a prior or current master upload
   (`anLoaded` is reset in `uploadMaster` and `uploadPriorMaster`). Sub-tabs use their own `.an-subtab` /
   `.an-view` classes (the snapshot handler is global, so sharing `.snap-subtab` would collide). Tables reuse
@@ -107,7 +104,7 @@ details there are superseded here.
 - Subscription modal collapsed to two plans: Starter $29.99 and Unlimited $99.99.
 
 **Other**
-- The one-time end-of-season congratulations pop-up was replaced (Dec 2026) by the **Season 2027 welcome** pop-up (`#welcome-overlay`, `maybeShowWelcome()`, localStorage key `el_welcome_2027_<username>`): a "Welcome to Camp Season 2027!" card listing five Analytics highlights, with **Show me Analytics** (closes and opens the Analytics tab) and **Maybe later**. Shows once per user per browser after sign-in. Swap the copy and bump the key for the next announcement.
+- The one-time end-of-season congratulations pop-up was replaced (Dec 2026) by the **Season 2027 welcome** pop-up (`#welcome-overlay`, `maybeShowWelcome()`, localStorage key `el_welcome_2027_<username>`): a "Welcome to Camp Season 2027!" card listing four Analytics highlights, with **Show me Analytics** (closes and opens the Analytics tab) and **Maybe later**. Shows once per user per browser after sign-in. Swap the copy and bump the key for the next announcement.
 - Weather tile: the Open-Meteo fetch got a User-Agent, a 12 s timeout, a 30-minute in-memory cache, and a stale-forecast fallback. **Still unresolved**: after deploying, Bill reported the tile still says the forecast is unavailable on Render, so Render is likely blocking or throttling outbound calls to open-meteo. Next step is a different weather source or a small proxy.
 - FAQ was updated alongside every feature above (standing rule).
 

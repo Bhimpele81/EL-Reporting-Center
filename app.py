@@ -1383,8 +1383,8 @@ def _analytics_payload() -> tuple:
         current = parse_master(cur_b) or []
         config = _s3_load_config() or load_bunk_config(CONFIG_PATH)
         families = _families_load().get("families", [])
-        pricing = _pricing_load()
-        data = compare_masters(prior, current, config, families, pricing,
+        pricing = _pricing_load()   # season labels only
+        data = compare_masters(prior, current, config, families,
                                prior_label=_season_label_from(pri_meta, str(pricing.get("season_label") or "Last season")),
                                current_label=_season_label_from(cur_meta, str(pricing.get("proposed_label") or "Upcoming season")))
     except Exception as e:
@@ -3275,7 +3275,6 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
       <li><span class="w-ico">🔁</span><div><b>Who is coming back.</b> Upload last season's master sheet once and see camper and family retention, by camp, grade and bunk, against this year's registrations.</div></li>
       <li><span class="w-ico">📣</span><div><b>Who to call.</b> A Lost &amp; New list of campers not yet signed up, with phone and email from Family Contacts and a one click CSV for outreach.</div></li>
       <li><span class="w-ico">📅</span><div><b>How the summer is shaping up.</b> Campers per week, weeks per camper, day schedules, extended care and transportation, side by side with last year.</div></li>
-      <li><span class="w-ico">💲</span><div><b>What it is worth.</b> An estimated revenue comparison at today's rates, by camp and by returning versus new families.</div></li>
       <li><span class="w-ico">🗺️</span><div><b>Where families live.</b> A Family Map with every household at its street address and bigger circles where more families are from.</div></li>
     </ul>
     <div class="w-actions">
@@ -3573,7 +3572,7 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
     <div class="card-hd">
       <div>
         <div class="card-title">Analytics</div>
-        <div class="card-hint">Compares <strong>last season's master sheet</strong> to the <strong>master sheet currently saved on the server</strong> (the upcoming season): retention, new and lost campers, enrollment by week, and an estimated revenue comparison. The <strong>Family Map</strong> plots every household in Family Contacts at its street address.</div>
+        <div class="card-hint">Compares <strong>last season's master sheet</strong> to the <strong>master sheet currently saved on the server</strong> (the upcoming season): retention, new and lost campers, and enrollment by week. The <strong>Family Map</strong> plots every household in Family Contacts at its street address.</div>
       </div>
     </div>
     <div class="an-prior-row">
@@ -3597,14 +3596,12 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
       <button class="an-subtab on" data-an="overview">Overview</button>
       <button class="an-subtab" data-an="retention">Retention</button>
       <button class="an-subtab" data-an="enroll">Enrollment</button>
-      <button class="an-subtab" data-an="revenue">Revenue</button>
       <button class="an-subtab" data-an="campers">Lost &amp; New</button>
       <button class="an-subtab" data-an="map">Family Map</button>
     </div>
     <div class="an-view on" id="an-overview"></div>
     <div class="an-view" id="an-retention"></div>
     <div class="an-view" id="an-enroll"></div>
-    <div class="an-view" id="an-revenue"></div>
     <div class="an-view" id="an-campers"></div>
     <div class="an-view" id="an-map"></div>
   </div>
@@ -3953,7 +3950,7 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
         <ul>
           <li><strong>Upcoming season</strong>: the master sheet already saved in <strong>Utilities</strong>. Nothing extra to do.</li>
           <li><strong>Last season</strong>: drop last season's master export into the upload box at the top of the tab, or, if the master saved in Utilities is still last season's final sheet, click <strong>Use the current master as last season</strong> to copy it over without re-uploading. Type a short label first (for example <strong>2026</strong>) and it is used in the column headers. It is saved on the server, so you only do this once; use <strong>Clear last season</strong> to remove it.</li>
-          <li><strong>No master export for last season?</strong> Drop a <strong>Bunk Snapshot report</strong> (.xlsx) from that season into the same box. It is converted into a master automatically (name, bunk, weeks, days, age, grade). Extended care and transportation are not in a snapshot, so those read as zero for last season and the revenue estimate covers tuition only.</li>
+          <li><strong>No master export for last season?</strong> Drop a <strong>Bunk Snapshot report</strong> (.xlsx) from that season into the same box. It is converted into a master automatically (name, bunk, weeks, days, age, grade). Extended care and transportation are not in a snapshot, so those read as zero for last season.</li>
           <li><strong>Order matters at the turn of the season</strong>: copy or upload last season first, then upload the new season's export in Utilities. The copy button always takes whatever master is saved in Utilities at that moment.</li>
         </ul>
         <p>Re-upload the upcoming master in Utilities as registrations come in and the Analytics numbers update on the next open.</p>
@@ -3971,19 +3968,6 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
           <li><strong>Lost &amp; New</strong>: the camper lists. The lost list has a search box, phone and email from Family Contacts when available, and a <strong>Download CSV</strong> button for a call or email list.</li>
         </ul>
         <p>Early in registration the lost list is long because most families have not signed up yet. It gets more meaningful as the upcoming master fills in.</p>
-      </div>
-    </details>
-
-    <details class="faq">
-      <summary>How is the Analytics revenue estimate calculated?</summary>
-      <div class="faq-body">
-        <p>It is an <strong>estimate for comparison</strong>, not billing. Both seasons are priced at today's <strong>Regular (Final)</strong> rates from <strong>Pricing, Rate Settings</strong>, so a change in the total reflects enrollment, not a rate increase.</p>
-        <ul>
-          <li><strong>Tuition</strong>: the weeks tier for each camper's number of weeks, times the 5/4/3 day factor; Junior Camp bunks at the Junior percentage; FT CITs at the CIT discount.</li>
-          <li><strong>Transportation</strong>: the 2 way weekly rate times weeks for campers with a driver.</li>
-          <li><strong>Extended care</strong>: the AM and PM weekly fee for the camper's drop off and pick up time, times weeks.</li>
-        </ul>
-        <p>Sibling, early season and childcare rates are not applied. Campers with a week count outside the rate tiers (fewer than 4 weeks) are prorated from the nearest tier and counted in the note under the table.</p>
       </div>
     </details>
 
@@ -5712,14 +5696,14 @@ async function loadAnalytics(force) {
     return;
   }
   anData = d; anLoaded = true;
-  const views = ['overview','retention','enroll','revenue','campers'];
+  const views = ['overview','retention','enroll','campers'];
   const clearViews = () => views.forEach(v => { document.getElementById('an-' + v).innerHTML = ''; });
   clearBtn.style.display = d.has_prior ? '' : 'none';
   if (d.has_prior && d.prior_meta && d.prior_meta.label) document.getElementById('an-prior-label').value = d.prior_meta.label;
   // The Family Map only needs Family Contacts, so the sub-tab bar always shows; the comparison views
   // carry a note until both master sheets are in place.
   subtabs.style.display = '';
-  const anNoteAll = msg => { clearViews(); ['overview','retention','enroll','revenue','campers'].forEach(v => { document.getElementById('an-' + v).innerHTML = '<div class="an-note">' + msg + '</div>'; }); };
+  const anNoteAll = msg => { clearViews(); ['overview','retention','enroll','campers'].forEach(v => { document.getElementById('an-' + v).innerHTML = '<div class="an-note">' + msg + '</div>'; }); };
   if (document.querySelector('.an-subtab.on') && document.querySelector('.an-subtab.on').dataset.an === 'map') loadFamilyMap();
   if (!d.has_master) {
     metaEl.children[1].textContent = 'No upcoming-season master sheet saved yet. Upload one in Utilities, then come back here.';
@@ -5742,11 +5726,11 @@ async function loadAnalytics(force) {
   if (when(cm.uploaded_at)) txt += ' (uploaded ' + when(cm.uploaded_at) + (who(cm.uploaded_by) ? ' by ' + who(cm.uploaded_by) : '') + ')';
   metaEl.children[1].textContent = txt;
   subtabs.style.display = '';
-  anRenderOverview(d); anRenderRetention(d); anRenderEnroll(d); anRenderRevenue(d); anRenderCampers(d);
+  anRenderOverview(d); anRenderRetention(d); anRenderEnroll(d); anRenderCampers(d);
 }
 
 function anRenderOverview(d) {
-  const h = d.headline, L = d.labels, R = d.revenue;
+  const h = d.headline, L = d.labels;
   let out = '<div class="an-kpis">';
   out += anKpi('Campers', anNum(h.prior_campers) + ' → ' + anNum(h.current_campers), anDelta(h.change) + (h.change_pct != null ? ' (' + anDeltaPct(h.change_pct) + ')' : '') + ' vs ' + famEsc(L.prior));
   out += anKpi('Camper retention', anPct(h.retention_pct), anNum(h.returning) + ' of ' + anNum(h.eligible_prior) + ' eligible returned' + (h.aged_out ? ' (' + anNum(h.aged_out) + ' FT CITs aged out)' : ''));
@@ -5756,7 +5740,6 @@ function anRenderOverview(d) {
   out += anKpi('Families', anNum(h.prior_families) + ' → ' + anNum(h.current_families), anNum(h.new_families) + ' new, ' + anNum(h.lost_families) + ' lost');
   out += anKpi('Avg weeks per camper', h.prior_avg_weeks + ' → ' + h.current_avg_weeks, anDelta(Math.round((h.current_avg_weeks - h.prior_avg_weeks) * 100) / 100) + ' weeks');
   out += anKpi('Camper weeks', anNum(h.prior_camper_weeks) + ' → ' + anNum(h.current_camper_weeks), anDelta(h.current_camper_weeks - h.prior_camper_weeks));
-  if (R && R.has_rates) out += anKpi('Est. revenue', anMoney(R.prior_total) + ' → ' + anMoney(R.current_total), anDelta(R.change, true) + (R.change_pct != null ? ' (' + anDeltaPct(R.change_pct) + ')' : ''));
   out += '</div>';
   out += '<div class="an-sec">By camp</div>';
   const rows = d.by_camp.map(c => ({cells: [famEsc(c.camp), anNum(c.prior), anNum(c.returned), c.aged_out ? anNum(c.aged_out) : '', anNum(c.lost), c.rate == null ? (c.aged_out ? 'aged out' : '') : anPct(c.rate), anNum(c.new), anNum(c.current), anDelta(c.change)]}));
@@ -5808,48 +5791,18 @@ function anRenderEnroll(d) {
   document.getElementById('an-enroll').innerHTML = out;
 }
 
-function anRenderRevenue(d) {
-  const L = d.labels, R = d.revenue, h = d.headline;
-  let out = '';
-  if (!R || !R.has_rates) {
-    document.getElementById('an-revenue').innerHTML = '<div class="an-note">No camp tuition rates found. Set them in Pricing, Rate Settings, to see the revenue estimate.</div>';
-    return;
-  }
-  out += '<div class="an-kpis">';
-  out += anKpi('Est. total', anMoney(R.prior_total) + ' → ' + anMoney(R.current_total), anDelta(R.change, true) + (R.change_pct != null ? ' (' + anDeltaPct(R.change_pct) + ')' : ''));
-  out += anKpi('Avg tuition per camper', anMoney(R.prior_avg_tuition) + ' → ' + anMoney(R.current_avg_tuition), anDelta(R.current_avg_tuition - R.prior_avg_tuition, true));
-  out += anKpi('Tuition from returning', anMoney(R.returning_tuition), anNum(h.returning) + ' campers');
-  out += anKpi('Tuition from new', anMoney(R.new_tuition), anNum(h.new) + ' campers');
-  out += anKpi('Tuition lost', anMoney(R.lost_tuition), anNum(h.lost) + ' eligible campers from ' + famEsc(L.prior) + ' (aged out FT CITs not counted)');
-  out += '</div>';
-  out += '<div class="an-sec">Estimated revenue by line</div>';
-  const line = (label, a, b) => ({cells: [label, anMoney(a), anMoney(b), anDelta(b - a, true), a ? anDeltaPct(100 * (b - a) / a) : '']});
-  out += anTbl(['Line', L.prior, L.current, 'Change', '%'], [
-    line('Camp tuition', R.prior_tuition, R.current_tuition),
-    line('Transportation', R.prior_transport, R.current_transport),
-    line('Extended care', R.prior_extended, R.current_extended),
-    Object.assign(line('Total', R.prior_total, R.current_total), {total: true}),
-  ]);
-  out += '<div class="an-sec">Estimated tuition by camp</div>';
-  const rows = d.by_camp.map(c => ({cells: [famEsc(c.camp), anMoney(c.prior_rev), anMoney(c.current_rev), anDelta(c.rev_change, true), c.prior_rev ? anDeltaPct(100 * c.rev_change / c.prior_rev) : '']}));
-  rows.push({total: true, cells: ['Total', anMoney(R.prior_tuition), anMoney(R.current_tuition), anDelta(R.current_tuition - R.prior_tuition, true), R.prior_tuition ? anDeltaPct(100 * (R.current_tuition - R.prior_tuition) / R.prior_tuition) : '']});
-  out += anTbl(['Camp', L.prior, L.current, 'Change', '%'], rows);
-  out += '<div class="an-note"><strong>How this is estimated.</strong> Both seasons are priced at today\'s Regular (Final) rates from Pricing, Rate Settings, so the change reflects enrollment, not rate increases. Tuition = the weeks tier for each camper\'s number of weeks, times the day factor for 5, 4 or 3 day schedules, with Junior Camp at the Junior percentage and FT CITs at the CIT discount. Transportation = the 2 way weekly rate times weeks for campers with a driver. Extended care = the AM and PM weekly fee for the camper\'s drop off and pick up times times weeks. Sibling, early season and childcare rates are not applied.' + (R.prorated_campers ? ' ' + anNum(R.prorated_campers) + ' camper' + (R.prorated_campers === 1 ? '' : 's') + ' had a week count outside the rate tiers and were prorated from the nearest tier.' : '') + '</div>';
-  document.getElementById('an-revenue').innerHTML = out;
-}
-
 function anRenderCampers(d) {
   const L = d.labels;
   const f = anLostFilter.trim().toLowerCase();
   const lost = d.lost.filter(x => !f || (x.name + ' ' + x.bunk + ' ' + x.camp).toLowerCase().includes(f));
   let out = '<div class="an-sec">Lost campers: on ' + famEsc(L.prior) + ', not on ' + famEsc(L.current) + ' (' + anNum(d.lost.length) + ')</div>';
   out += '<div class="an-tools"><input type="text" class="snap-search" id="an-lost-search" placeholder="Search name, bunk, camp…" value="' + famEsc(anLostFilter) + '" style="margin:0;max-width:300px"><a class="an-btn" href="/api/analytics/lost.csv">⬇ Download CSV</a></div>';
-  out += anTbl(['Camper', 'Bunk (' + L.prior + ')', 'Camp', 'Grade', 'Age', 'Weeks', 'Est. tuition', 'Phone', 'Email'],
-    lost.map(x => ({cells: [famEsc(x.name), famEsc(x.bunk), famEsc(x.camp), famEsc(x.grade), famEsc(x.age), anNum(x.weeks), anMoney(x.tuition), famEsc(x.phone), famEsc(x.email)]})));
+  out += anTbl(['Camper', 'Bunk (' + L.prior + ')', 'Camp', 'Grade', 'Age', 'Weeks', 'Phone', 'Email'],
+    lost.map(x => ({cells: [famEsc(x.name), famEsc(x.bunk), famEsc(x.camp), famEsc(x.grade), famEsc(x.age), anNum(x.weeks), famEsc(x.phone), famEsc(x.email)]})));
   out += '<div class="an-note">Phone and email come from Family Contacts when the camper or a sibling is still on file. Lost means an eligible camper not on the upcoming master yet; many of these simply have not registered. Last season\'s FT CITs' + (d.headline.aged_out ? ' (' + anNum(d.headline.aged_out) + ')' : '') + ' aged out and are not listed. Staff Transport rows are never counted.</div>';
   out += '<div class="an-sec">New campers: on ' + famEsc(L.current) + ', not on ' + famEsc(L.prior) + ' (' + anNum(d.new.length) + ')</div>';
-  out += anTbl(['Camper', 'Bunk (' + L.current + ')', 'Camp', 'Grade', 'Age', 'Weeks', 'Est. tuition', 'Sibling of returning family'],
-    d.new.map(x => ({cells: [famEsc(x.name), famEsc(x.bunk), famEsc(x.camp), famEsc(x.grade), famEsc(x.age), anNum(x.weeks), anMoney(x.tuition), x.sibling_returning ? 'Yes' : '']})));
+  out += anTbl(['Camper', 'Bunk (' + L.current + ')', 'Camp', 'Grade', 'Age', 'Weeks', 'Sibling of returning family'],
+    d.new.map(x => ({cells: [famEsc(x.name), famEsc(x.bunk), famEsc(x.camp), famEsc(x.grade), famEsc(x.age), anNum(x.weeks), x.sibling_returning ? 'Yes' : '']})));
   document.getElementById('an-campers').innerHTML = out;
   const inp = document.getElementById('an-lost-search');
   if (inp) inp.addEventListener('input', e => { anLostFilter = e.target.value; const pos = e.target.selectionStart; anRenderCampers(anData); const n = document.getElementById('an-lost-search'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } });
