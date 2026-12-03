@@ -26,7 +26,8 @@ from flask import Flask, request, jsonify, send_file, render_template_string, se
 from werkzeug.security import generate_password_hash, check_password_hash
 
 from report_processor import process_report, load_bunk_config, save_bunk_config, is_master, parse_master, bunk_snapshot_data
-from analytics import compare_masters, lost_csv
+from analytics import (compare_masters, lost_csv, family_map_data, households_from_families,
+                       census_batch_csv, parse_census_batch, CENSUS_BATCH_URL)
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -180,6 +181,8 @@ PRIOR_MASTER_KEY       = "prior_master.dat"          # last season's master (Ana
 PRIOR_MASTER_META_KEY  = "prior_master_meta.json"
 LOCAL_PRIOR_MASTER     = os.path.join(UPLOAD_DIR, "prior_master.dat")
 LOCAL_PRIOR_MASTER_META= os.path.join(UPLOAD_DIR, "prior_master_meta.json")
+GEOCODES_KEY           = "geocodes.json"             # street address -> lat/lon cache (Family Map)
+LOCAL_GEOCODES         = os.path.join(UPLOAD_DIR, "geocodes.json")
 PAYROLL_KEY       = "payroll.json"
 LOCAL_PAYROLL     = os.path.join(UPLOAD_DIR, "payroll.json")
 SEED_PATH         = os.path.join(BASE_DIR, "payroll_seed.json")
@@ -210,7 +213,7 @@ FAMILY_FIELDS     = ["last", "first", "family", "bunk",
                      "pu1_name", "pu1_auth", "pu2_name", "pu2_auth",
                      "pu3_name", "pu3_auth", "pu4_name", "pu4_auth"]
 _PROTECTED_KEYS   = {"bunk_config.json", CONFIG_META_KEY, MASTER_KEY, MASTER_META_KEY,
-                     PRIOR_MASTER_KEY, PRIOR_MASTER_META_KEY, PAYROLL_KEY, FAMILIES_KEY, USERS_KEY, SEASON_KEY, SCHEDULES_KEY, PRICING_KEY,
+                     PRIOR_MASTER_KEY, PRIOR_MASTER_META_KEY, GEOCODES_KEY, PAYROLL_KEY, FAMILIES_KEY, USERS_KEY, SEASON_KEY, SCHEDULES_KEY, PRICING_KEY,
                      LOGINLOG_KEY}
 
 
@@ -367,6 +370,61 @@ def _clear_prior_master() -> None:
                 _s3.delete_object(Bucket=S3_BUCKET, Key=key)
             except ClientError:
                 pass
+
+
+def _geocodes_load() -> dict:
+    data = None
+    if _s3:
+        buf = _s3_get_file(GEOCODES_KEY)
+        if buf:
+            try:
+                data = json.load(buf)
+            except Exception:
+                data = None
+    if data is None and os.path.exists(LOCAL_GEOCODES):
+        try:
+            with open(LOCAL_GEOCODES, encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            data = None
+    return data if isinstance(data, dict) else {}
+
+
+def _geocodes_save(data: dict) -> None:
+    try:
+        with open(LOCAL_GEOCODES, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except Exception:
+        pass
+    if _s3:
+        try:
+            _s3.put_object(Bucket=S3_BUCKET, Key=GEOCODES_KEY,
+                           Body=json.dumps(data).encode("utf-8"),
+                           ContentType="application/json")
+        except ClientError:
+            pass
+
+
+def _census_geocode(items: list, timeout: int = 25) -> dict:
+    """POST one batch to the Census geocoder. items: household dicts (address, city, state, zip).
+    Returns {index: {lat, lon, exact, matched} or None}. Raises on a transport error."""
+    body_csv = census_batch_csv(items).encode("utf-8")
+    boundary = "----ELOpsGeocode" + uuid.uuid4().hex
+    parts = []
+    for name, val in (("benchmark", "Public_AR_Current"),):
+        parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n".encode())
+    parts.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"addressFile\"; filename=\"addresses.csv\"\r\n"
+                  f"Content-Type: text/csv\r\n\r\n").encode() + body_csv + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    body = b"".join(parts)
+    req = urllib.request.Request(CENSUS_BATCH_URL, data=body, method="POST", headers={
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "User-Agent": "EL-Operations-Center/1.0 (family map)",
+        "Accept": "text/csv, */*",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        text = resp.read().decode("utf-8", errors="replace")
+    return parse_census_batch(text)
 
 
 def _season_label_from(meta: dict | None, fallback: str) -> str:
@@ -1303,6 +1361,82 @@ def _analytics_payload() -> tuple:
         return base, 200
     base.update(data)
     return base, 200
+
+
+_ZIP_CENTROIDS: dict | None = None
+
+
+def _zip_centroids() -> dict:
+    """Zip -> [lat, lon, city, state] for PA, NJ, DE, MD and NY (zip_centroids.json, loaded once)."""
+    global _ZIP_CENTROIDS
+    if _ZIP_CENTROIDS is None:
+        try:
+            with open(os.path.join(BASE_DIR, "zip_centroids.json"), encoding="utf-8") as f:
+                _ZIP_CENTROIDS = json.load(f)
+        except Exception:
+            _ZIP_CENTROIDS = {}
+    return _ZIP_CENTROIDS
+
+
+@app.route("/api/analytics/map", methods=["GET"])
+def api_analytics_map():
+    """Family Contacts as map points: street level where geocoded, zip center otherwise."""
+    fams = _families_load().get("families", [])
+    data = family_map_data(fams, _zip_centroids(), _geocodes_load())
+    data["has_families"] = bool(fams)
+    return jsonify(data)
+
+
+_GEOCODE_BATCH = 100   # addresses per call; keeps each request well inside the server timeout
+
+
+@app.route("/api/analytics/geocode", methods=["POST"])
+def api_analytics_geocode():
+    """Geocode the next batch of household addresses that are not in the cache yet
+    (or, with {"retry": true}, the ones that previously did not match). The client
+    calls this repeatedly until "remaining" is 0."""
+    body = request.get_json(force=True, silent=True) or {}
+    retry = bool(body.get("retry"))
+    # Retry passes walk the not-found list by offset, because a still-unmatched address is
+    # written back as not found and would otherwise be picked up again on the next call.
+    try:
+        offset = max(0, int(body.get("offset") or 0)) if retry else 0
+    except (TypeError, ValueError):
+        offset = 0
+    fams = _families_load().get("families", [])
+    hh = [h for h in households_from_families(fams) if h["geo_key"]]
+    cache = _geocodes_load()
+    seen = set()
+    todo = []
+    for h in hh:
+        k = h["geo_key"]
+        if k in seen:
+            continue
+        seen.add(k)
+        g = cache.get(k)
+        if (g is None and not retry) or (retry and g is not None and g.get("lat") is None):
+            todo.append(h)
+    batch = todo[offset:offset + _GEOCODE_BATCH]
+    if not batch:
+        return jsonify({"done": 0, "found": 0, "remaining": 0, "total": len(seen)})
+    try:
+        results = _census_geocode(batch)
+    except Exception as e:
+        return jsonify({"error": f"Could not reach the geocoding service: {e}",
+                        "remaining": len(todo), "total": len(seen)}), 502
+    found = 0
+    stamp = _now_eastern_stamp()
+    for i, h in enumerate(batch):
+        r = results.get(str(i))
+        if r:
+            cache[h["geo_key"]] = {"lat": r["lat"], "lon": r["lon"], "exact": r["exact"],
+                                   "matched": r["matched"], "src": "census", "at": stamp}
+            found += 1
+        else:
+            cache[h["geo_key"]] = {"status": "none", "src": "census", "at": stamp}
+    _geocodes_save(cache)
+    return jsonify({"done": len(batch), "found": found,
+                    "remaining": max(0, len(todo) - offset - len(batch)), "total": len(seen)})
 
 
 @app.route("/api/analytics", methods=["GET"])
@@ -2536,6 +2670,10 @@ header{background:var(--brand);color:#fff;padding:0 2rem;display:flex;align-item
 .an-prior-row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;margin-bottom:.5rem;font-size:.85rem}
 .an-prior-row input[type=text]{padding:.4rem .55rem;border:1px solid var(--border);border-radius:8px;font-size:.85rem;width:110px}
 .an-btn{cursor:pointer;font-size:.78rem;color:#1A79BF;background:#fff;border:1px solid #b9d2ec;border-radius:6px;padding:.3rem .65rem;text-decoration:none}
+#an-map-canvas{height:540px;width:100%;border:1px solid var(--border);border-radius:10px;margin-bottom:.8rem;background:#eef1f4}
+@media (max-width:768px){ #an-map-canvas{height:380px} }
+.an-map-pop{font-family:'DM Sans',sans-serif;font-size:.85rem;line-height:1.35}
+.an-map-pop b{color:var(--brand)}
 .snap-tbl th.snap-hl,.snap-tbl td.snap-hl{background:#dcecf9 !important}
 .snap-tbl th.snap-hl{background:#1A79BF !important}
 .snap-tbl .snap-sep{border-left:2px solid #9a9a9a}
@@ -3367,7 +3505,7 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
     <div class="card-hd">
       <div>
         <div class="card-title">Analytics</div>
-        <div class="card-hint">Compares <strong>last season's master sheet</strong> to the <strong>master sheet currently saved on the server</strong> (the upcoming season): retention, new and lost campers, enrollment by week, and an estimated revenue comparison.</div>
+        <div class="card-hint">Compares <strong>last season's master sheet</strong> to the <strong>master sheet currently saved on the server</strong> (the upcoming season): retention, new and lost campers, enrollment by week, and an estimated revenue comparison. The <strong>Family Map</strong> plots every household in Family Contacts at its street address.</div>
       </div>
     </div>
     <div class="an-prior-row">
@@ -3389,12 +3527,14 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
       <button class="an-subtab" data-an="enroll">Enrollment</button>
       <button class="an-subtab" data-an="revenue">Revenue</button>
       <button class="an-subtab" data-an="campers">Lost &amp; New</button>
+      <button class="an-subtab" data-an="map">Family Map</button>
     </div>
     <div class="an-view on" id="an-overview"></div>
     <div class="an-view" id="an-retention"></div>
     <div class="an-view" id="an-enroll"></div>
     <div class="an-view" id="an-revenue"></div>
     <div class="an-view" id="an-campers"></div>
+    <div class="an-view" id="an-map"></div>
   </div>
 </div>
 
@@ -3770,6 +3910,20 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
           <li><strong>Extended care</strong>: the AM and PM weekly fee for the camper's drop off and pick up time, times weeks.</li>
         </ul>
         <p>Sibling, early season and childcare rates are not applied. Campers with a week count outside the rate tiers (fewer than 4 weeks) are prorated from the nearest tier and counted in the note under the table.</p>
+      </div>
+    </details>
+
+    <details class="faq">
+      <summary>Where do camp families live? (Family Map)</summary>
+      <div class="faq-body">
+        <p>Open <strong>📈 Analytics</strong> and click <strong>Family Map</strong>. Every household in <strong>Family Contacts</strong> (imported in Utilities) is a dot at its <strong>street address</strong>. Nearby households cluster into a numbered circle; zoom in or click a circle to spread them out. Click a dot for the family, address and camper count. The star is the camp.</p>
+        <ul>
+          <li><strong>Locating addresses.</strong> The first time the map opens it sends the addresses to the US Census Bureau geocoder (free, no account) in batches and saves the results on the server. After that only new or changed addresses are looked up, with the <strong>Locate new addresses</strong> button or automatically on open.</li>
+          <li><strong>Hollow dots</strong> are households shown at the center of their zip code because the address has not been located yet or did not match (PO boxes, typos). <strong>Retry not found</strong> tries those again, for example after fixing the address in Families.</li>
+          <li>The <strong>Most populated areas</strong> table ranks every zip code with its share and a running cumulative share, so you can see how many zips cover, say, 80% of families.</li>
+          <li>The map needs internet access to the map provider (OpenStreetMap) and the Census geocoder. If either cannot be reached, the tables still work.</li>
+        </ul>
+        <p>The Family Map does not need last season's master sheet; it works as soon as Family Contacts are imported.</p>
       </div>
     </details>
 
@@ -5431,6 +5585,7 @@ document.querySelectorAll('.an-subtab').forEach(btn => {
     document.querySelectorAll('.an-view').forEach(v => v.classList.remove('on'));
     btn.classList.add('on');
     document.getElementById('an-' + btn.dataset.an).classList.add('on');
+    if (btn.dataset.an === 'map') loadFamilyMap();
   });
 });
 
@@ -5486,17 +5641,22 @@ async function loadAnalytics(force) {
   const clearViews = () => views.forEach(v => { document.getElementById('an-' + v).innerHTML = ''; });
   clearBtn.style.display = d.has_prior ? '' : 'none';
   if (d.has_prior && d.prior_meta && d.prior_meta.label) document.getElementById('an-prior-label').value = d.prior_meta.label;
+  // The Family Map only needs Family Contacts, so the sub-tab bar always shows; the comparison views
+  // carry a note until both master sheets are in place.
+  subtabs.style.display = '';
+  const anNoteAll = msg => { clearViews(); ['overview','retention','enroll','revenue','campers'].forEach(v => { document.getElementById('an-' + v).innerHTML = '<div class="an-note">' + msg + '</div>'; }); };
+  if (document.querySelector('.an-subtab.on') && document.querySelector('.an-subtab.on').dataset.an === 'map') loadFamilyMap();
   if (!d.has_master) {
     metaEl.children[1].textContent = 'No upcoming-season master sheet saved yet. Upload one in Utilities, then come back here.';
-    subtabs.style.display = 'none'; clearViews(); return;
+    anNoteAll('Upload the upcoming season master sheet in Utilities to see the comparison. The Family Map works without it.'); return;
   }
   if (!d.has_prior) {
     metaEl.children[1].textContent = 'Upcoming season master is saved. Upload last season\'s master sheet above to see the comparison.';
-    subtabs.style.display = 'none'; clearViews(); return;
+    anNoteAll('Upload last season\'s master sheet above to see the comparison. The Family Map works without it.'); return;
   }
   if (d.error) {
     metaEl.children[1].textContent = 'Could not compare the two sheets: ' + d.error;
-    subtabs.style.display = 'none'; clearViews(); return;
+    anNoteAll('Could not compare the two sheets: ' + famEsc(d.error)); return;
   }
   const pm = d.prior_meta || {}, cm = d.meta || {};
   const who = s => (s || '').replace(/@.*$/, '');
@@ -5618,6 +5778,128 @@ function anRenderCampers(d) {
   document.getElementById('an-campers').innerHTML = out;
   const inp = document.getElementById('an-lost-search');
   if (inp) inp.addEventListener('input', e => { anLostFilter = e.target.value; const pos = e.target.selectionStart; anRenderCampers(anData); const n = document.getElementById('an-lost-search'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } });
+}
+
+// ---- Family Map: households at their street address (Census geocoder, cached server side),
+// zip center as the fallback. Leaflet + MarkerCluster + OpenStreetMap load on first open. ----
+let anMapLoaded = false, anMapObj = null, anLeafletPromise = null, anGeoBusy = false;
+function anLoadScript(src) {
+  return new Promise((resolve, reject) => {
+    const js = document.createElement('script'); js.src = src;
+    js.onload = () => resolve(); js.onerror = () => reject(new Error('failed: ' + src));
+    document.head.appendChild(js);
+  });
+}
+function anLoadLeaflet() {
+  if (window.L && window.L.markerClusterGroup) return Promise.resolve();
+  if (anLeafletPromise) return anLeafletPromise;
+  ['https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css',
+   'https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/MarkerCluster.min.css',
+   'https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/MarkerCluster.Default.min.css'].forEach(href => {
+    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = href; document.head.appendChild(css);
+  });
+  anLeafletPromise = anLoadScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js')
+    .then(() => anLoadScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/leaflet.markercluster.min.js'))
+    .catch(e => { anLeafletPromise = null; throw e; });
+  return anLeafletPromise;
+}
+async function loadFamilyMap(force) {
+  const el = document.getElementById('an-map');
+  if (anMapLoaded && !force) { if (anMapObj) setTimeout(() => anMapObj.invalidateSize(), 50); return; }
+  el.innerHTML = '<div class="an-note">Loading map…</div>';
+  let d;
+  try {
+    const res = await fetch('/api/analytics/map');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    d = await res.json();
+  } catch(e) { el.innerHTML = '<div class="an-note">Could not load the family map.</div>'; return; }
+  if (!d.has_families) {
+    el.innerHTML = '<div class="an-note">No Family Contacts on file yet. Import the family contact spreadsheet in Utilities to see the map.</div>';
+    anMapLoaded = true; return;
+  }
+  let out = '<div class="an-kpis">';
+  out += anKpi('Families on file', anNum(d.total_families), anNum(d.total_campers) + ' campers');
+  out += anKpi('At street address', anNum(d.street_level), anPct(100 * d.street_level / (d.total_families || 1)) + ' of families');
+  out += anKpi('At zip center only', anNum(d.zip_level), (d.pending ? anNum(d.pending) + ' not located yet' : '') + (d.pending && d.not_found ? ', ' : '') + (d.not_found ? anNum(d.not_found) + ' not found' : '') || 'all located');
+  if (d.areas.length) out += anKpi('Largest area', famEsc(d.areas[0].city) + ' ' + d.areas[0].zip, anNum(d.areas[0].families) + ' families (' + anPct(d.areas[0].share_pct) + ')');
+  const top5 = d.areas.slice(0, 5).reduce((a, p) => a + p.families, 0);
+  if (d.areas.length) out += anKpi('Top 5 zips', anPct(100 * top5 / (d.total_families || 1)), 'of all families');
+  if (d.unmapped_families) out += anKpi('Not on the map', anNum(d.unmapped_families), 'no address match and no usable zip');
+  out += '</div>';
+  out += '<div class="an-tools">';
+  if (d.pending) out += '<button class="an-btn" id="an-geo-run">📍 Locate ' + anNum(d.pending) + ' new address' + (d.pending === 1 ? '' : 'es') + '</button>';
+  if (d.not_found) out += '<button class="an-btn" id="an-geo-retry" style="color:#777;border-color:#ccd">Retry ' + anNum(d.not_found) + ' not found</button>';
+  out += '<span id="an-geo-msg" style="font-size:.82rem;color:#666"></span></div>';
+  out += '<div id="an-map-canvas"></div>';
+  out += '<div class="an-sec">Most populated areas (by zip code)</div>';
+  out += anTbl(['#', 'Zip', 'City', 'Families', 'Campers', 'Share', 'Cumulative'],
+    d.areas.map((p, i) => ({cells: [String(i + 1), famEsc(p.zip), famEsc(p.city) + (p.state ? ', ' + p.state : ''), anNum(p.families), anNum(p.campers), anPct(p.share_pct), anPct(p.cum_pct)]})));
+  if (d.unmapped.length) {
+    out += '<div class="an-sec">Not on the map</div>';
+    out += anTbl(['Family', 'Address', 'City', 'Zip', 'Campers'], d.unmapped.map(u => ({cells: [famEsc(u.name), famEsc(u.address), famEsc(u.city), famEsc(u.zip), anNum(u.campers)]})));
+  }
+  out += '<div class="an-note">One dot per household from Family Contacts (grouped the same way as the Families tab), placed at the street address once it has been located. Nearby households cluster into a numbered circle; zoom or click a circle to spread them out. Hollow dots sit at the zip code center because the address has not been located or did not match. The star marks the camp. Addresses are located with the US Census Bureau geocoder and the results are saved, so only new or changed addresses need locating. Map data from OpenStreetMap.</div>';
+  el.innerHTML = out;
+  anMapLoaded = true;
+  const runBtn = document.getElementById('an-geo-run'), retryBtn = document.getElementById('an-geo-retry');
+  if (runBtn) runBtn.addEventListener('click', () => anGeocodeAll(false));
+  if (retryBtn) retryBtn.addEventListener('click', () => anGeocodeAll(true));
+  try { await anLoadLeaflet(); } catch(e) {
+    document.getElementById('an-map-canvas').innerHTML = '<div class="an-note" style="padding:1rem">The map library could not be loaded (no internet access to the map provider). The tables below still work.</div>';
+    return;
+  }
+  const canvas = document.getElementById('an-map-canvas');
+  if (anMapObj) { try { anMapObj.remove(); } catch(e) {} anMapObj = null; }
+  const center = d.camp ? [d.camp.lat, d.camp.lon] : (d.points.length ? [d.points[0].lat, d.points[0].lon] : [40.25, -75.13]);
+  const map = L.map(canvas, {scrollWheelZoom: false}).setView(center, 11);
+  anMapObj = map;
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
+  const cluster = L.markerClusterGroup({
+    maxClusterRadius: 48, showCoverageOnHover: false, spiderfyOnMaxZoom: true, disableClusteringAtZoom: 16,
+    iconCreateFunction: c => {
+      const n = c.getChildCount();
+      const size = n < 10 ? 30 : n < 50 ? 38 : n < 150 ? 46 : 56;
+      return L.divIcon({html: '<div style="width:' + size + 'px;height:' + size + 'px;border-radius:50%;background:rgba(109,31,47,.55);border:3px solid rgba(109,31,47,.85);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:' + (n < 150 ? 13 : 14) + 'px;font-family:DM Sans,sans-serif">' + n + '</div>', className: '', iconSize: [size, size]});
+    }
+  });
+  d.points.forEach(p => {
+    const m = L.circleMarker([p.lat, p.lon], p.approx
+      ? {radius: 6, color: '#6D1F2F', weight: 1.5, fillColor: '#fff', fillOpacity: .9}
+      : {radius: 6, color: '#4a1520', weight: 1, fillColor: '#c0392b', fillOpacity: .85});
+    const where = [p.address, p.city + (p.state ? ', ' + p.state : '') + (p.zip ? ' ' + p.zip : '')].filter(Boolean).join('<br>');
+    m.bindPopup('<div class="an-map-pop"><b>' + famEsc(p.name) + '</b><br>' + famEsc(where).replace(/&lt;br&gt;/g, '<br>') + '<br>' + anNum(p.campers) + ' camper' + (p.campers === 1 ? '' : 's') + (p.approx ? '<br><i>Shown at the zip code center</i>' : '') + '</div>');
+    cluster.addLayer(m);
+  });
+  map.addLayer(cluster);
+  if (d.camp) {
+    const star = L.divIcon({className: '', html: '<div style="font-size:22px;line-height:22px;text-shadow:0 0 3px #fff">⭐</div>', iconSize: [22, 22], iconAnchor: [11, 11]});
+    L.marker([d.camp.lat, d.camp.lon], {icon: star, zIndexOffset: 1000}).addTo(map).bindTooltip(d.camp.label, {direction: 'top'});
+  }
+  if (d.points.length) map.fitBounds(cluster.getBounds().pad(.1), {maxZoom: 12});
+  setTimeout(() => map.invalidateSize(), 100);
+  if (d.pending && !anGeoBusy) anGeocodeAll(false);   // first open: locate new addresses automatically
+}
+async function anGeocodeAll(retry) {
+  if (anGeoBusy) return;
+  anGeoBusy = true;
+  const msg = document.getElementById('an-geo-msg');
+  const runBtn = document.getElementById('an-geo-run'), retryBtn = document.getElementById('an-geo-retry');
+  [runBtn, retryBtn].forEach(b => { if (b) b.disabled = true; });
+  let done = 0, found = 0, remaining = null, err = '';
+  try {
+    for (let guard = 0; guard < 200; guard++) {
+      if (msg) msg.textContent = 'Locating addresses… ' + (remaining == null ? '' : anNum(done) + ' done, ' + anNum(remaining) + ' to go');
+      const res = await fetch('/api/analytics/geocode', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({retry: !!retry, offset: retry ? done : 0})});
+      const r = await res.json();
+      if (!res.ok || r.error) { err = r.error || ('HTTP ' + res.status); break; }
+      done += r.done || 0; found += r.found || 0; remaining = r.remaining || 0;
+      if (!r.done || !remaining) break;
+    }
+  } catch(e) { err = e.message; }
+  anGeoBusy = false;
+  if (err) { if (msg) { msg.style.color = '#c0392b'; msg.textContent = 'Stopped after ' + anNum(done) + ': ' + err; } [runBtn, retryBtn].forEach(b => { if (b) b.disabled = false; }); return; }
+  if (msg) { msg.style.color = '#2e7d32'; msg.textContent = '✓ Located ' + anNum(found) + ' of ' + anNum(done) + ' address' + (done === 1 ? '' : 'es') + '.'; }
+  if (done) { anMapLoaded = false; loadFamilyMap(true); }
 }
 
 // Upload / clear last season's master
@@ -5886,6 +6168,7 @@ async function saveFamEdit() {
     famEditKey = null;
     famDirLoaded = false;
     snapRendered = false;   // contact/schedule changes ripple into other views
+    anMapLoaded = false;    // households or addresses may have changed
     await loadFamiliesDir(true);
   } catch(e) {
     if (msg) { msg.textContent = 'Save failed — try again'; msg.style.color = '#c0392b'; }

@@ -430,6 +430,152 @@ def _bunk_sort(bunk_name):
     return (2, 0, bl)
 
 
+# ---------------------------------------------------------------------------
+# Family map: households geocoded to street addresses (US Census batch geocoder),
+# zip code centers as the fallback for addresses that do not match.
+# ---------------------------------------------------------------------------
+
+CAMP_ZIP = "18976"   # Elbow Lane Day Camp, Warrington PA (zip centroid, used as the camp marker)
+CENSUS_BATCH_URL = "https://geocoding.geo.census.gov/geocoder/locations/addressbatch"
+
+
+def _zip5(z) -> str:
+    """'18976-1234' / '18976.0' / 18976 -> '18976'."""
+    s = str(z or "").strip()
+    s = re.sub(r"\.0+$", "", s)
+    if s.isdigit() and len(s) < 5:
+        s = s.zfill(5)
+    m = re.match(r"^(\d{5})", s)
+    return m.group(1) if m else ""
+
+
+def households_from_families(families: list) -> list:
+    """One record per household, grouped like the Families tab (family or last name,
+    address, zip, primary parent). Each has a geocode key built from the street address."""
+    out = {}
+    for r in families or []:
+        fam = (r.get("family") or r.get("last") or "").strip()
+        addr = (r.get("address") or "").strip()
+        city = (r.get("city") or "").strip()
+        state = (r.get("state") or "").strip().upper()
+        z = _zip5(r.get("zip"))
+        prim = f"{r.get('primary_first') or ''} {r.get('primary_last') or ''}".strip()
+        key = "|".join([fam.lower(), addr.lower(), z, prim.lower()])
+        h = out.get(key)
+        if not h:
+            h = out[key] = {"key": key, "name": fam, "address": addr, "city": city, "state": state,
+                            "zip": z, "campers": 0, "geo_key": geocode_key(addr, city, state, z)}
+        h["campers"] += 1
+    return list(out.values())
+
+
+def geocode_key(address: str, city: str, state: str, zip5: str) -> str:
+    """Cache key for one street address. Empty when there is no street address to geocode."""
+    a = re.sub(r"\s+", " ", str(address or "").strip().lower())
+    if not a:
+        return ""
+    return "|".join([a, str(city or "").strip().lower(), str(state or "").strip().lower(), str(zip5 or "")])
+
+
+def census_batch_csv(items: list) -> str:
+    """CSV body for the Census batch geocoder: id,street,city,state,zip (no header)."""
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    for i, h in enumerate(items):
+        w.writerow([str(i), h.get("address", ""), h.get("city", ""), h.get("state", ""), h.get("zip", "")])
+    return buf.getvalue()
+
+
+def parse_census_batch(text: str) -> dict:
+    """Parse the Census batch response. Returns {row_id: {lat, lon, exact, matched}} for matches
+    and {row_id: None} for rows that did not match (so the caller can record the miss)."""
+    import csv
+    import io
+    out = {}
+    for row in csv.reader(io.StringIO(text)):
+        if not row:
+            continue
+        rid = row[0].strip()
+        status = (row[2].strip().lower() if len(row) > 2 else "")
+        if status == "match" and len(row) > 5 and "," in row[5]:
+            try:
+                lon_s, lat_s = row[5].split(",")[:2]
+                out[rid] = {"lat": round(float(lat_s), 6), "lon": round(float(lon_s), 6),
+                            "exact": (row[3].strip().lower() == "exact") if len(row) > 3 else False,
+                            "matched": row[4].strip() if len(row) > 4 else ""}
+                continue
+            except ValueError:
+                pass
+        out[rid] = None
+    return out
+
+
+def family_map_data(families: list, centroids: dict, geocodes: dict | None = None) -> dict:
+    """Points for the Family Map.
+
+    Each household becomes one point: at its geocoded street address when the cache has one,
+    else at its zip code center (flagged approx). centroids: {zip: [lat, lon, city, state]};
+    geocodes: {geo_key: {"lat", "lon", "exact", ...} or {"status": "none"}}.
+    """
+    geocodes = geocodes or {}
+    hh = households_from_families(families)
+    points, unmapped = [], []
+    n_street = n_zip = n_pending = n_failed = 0
+    by_zip = {}
+    for h in hh:
+        g = geocodes.get(h["geo_key"]) if h["geo_key"] else None
+        lat = lon = None
+        approx = False
+        if g and g.get("lat") is not None:
+            lat, lon = g["lat"], g["lon"]
+            n_street += 1
+        else:
+            if h["geo_key"]:
+                if g is None:
+                    n_pending += 1
+                else:
+                    n_failed += 1
+            c = centroids.get(h["zip"]) if h["zip"] else None
+            if c:
+                lat, lon, approx = c[0], c[1], True
+                n_zip += 1
+        a = by_zip.setdefault(h["zip"], {"families": 0, "campers": 0, "cities": defaultdict(int)})
+        a["families"] += 1
+        a["campers"] += h["campers"]
+        if h["city"]:
+            a["cities"][h["city"].title()] += 1
+        if lat is None:
+            unmapped.append({"name": h["name"], "address": h["address"], "city": h["city"],
+                             "zip": h["zip"] or "(blank)", "campers": h["campers"]})
+            continue
+        points.append({"name": h["name"], "address": h["address"], "city": h["city"], "state": h["state"],
+                       "zip": h["zip"], "lat": lat, "lon": lon, "campers": h["campers"], "approx": approx})
+    total_f = len(hh)
+    areas = []
+    for z, a in by_zip.items():
+        city_hint = max(a["cities"], key=a["cities"].get) if a["cities"] else ""
+        c = centroids.get(z) if z else None
+        areas.append({"zip": z or "(blank)", "city": (c[2] if c else "") or city_hint,
+                      "state": (c[3] if c else ""), "families": a["families"], "campers": a["campers"]})
+    areas.sort(key=lambda x: (-x["families"], -x["campers"], x["zip"]))
+    run = 0
+    for ar in areas:
+        ar["share_pct"] = _pct(ar["families"], total_f)
+        run += ar["families"]
+        ar["cum_pct"] = _pct(run, total_f)
+    unmapped.sort(key=lambda x: (x["zip"], x["name"].lower()))
+    camp = centroids.get(CAMP_ZIP)
+    return {
+        "total_families": total_f, "total_campers": sum(h["campers"] for h in hh),
+        "street_level": n_street, "zip_level": n_zip, "pending": n_pending, "not_found": n_failed,
+        "unmapped_families": len(unmapped),
+        "points": points, "areas": areas, "unmapped": unmapped,
+        "camp": {"lat": camp[0], "lon": camp[1], "label": "Elbow Lane Day Camp (Warrington, PA)"} if camp else None,
+    }
+
+
 def lost_csv(data: dict) -> str:
     """CSV text of the lost camper list (for the download button)."""
     import csv

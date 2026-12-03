@@ -31,7 +31,28 @@ season** (the master already saved in Utilities). The math lives in `analytics.p
   `.an-view` classes (the snapshot handler is global, so sharing `.snap-subtab` would collide). Tables reuse
   `.snap-tbl`; wrappers are `.an-wrap{width:0;min-width:100%;overflow-x:auto}` so a wide table scrolls instead
   of widening the tab panel on phones.
-- FAQ: new "Analytics" section (three entries) between Camp Snapshot and Camper schedules. README updated.
+- **Family Map** sub-tab (works without the prior master; the sub-tab bar now always shows and the
+  comparison views carry a note until both masters are in). One dot per household from Family Contacts
+  (`households_from_families`, grouped like the Families tab) at its **street address**, clustered with
+  Leaflet.markercluster; hollow dots are households placed at the **zip code center** because the address
+  is not located yet or did not match. Star = camp (`CAMP_ZIP` 18976 centroid). Ranked "Most populated
+  areas" table by zip with share and cumulative share; "Not on the map" table for the rest.
+  - Geocoding: `POST /api/analytics/geocode` sends up to `_GEOCODE_BATCH` (100) un-cached addresses per
+    call to the **US Census batch geocoder** (`CENSUS_BATCH_URL`, multipart CSV, benchmark
+    Public_AR_Current, built by `census_batch_csv`, parsed by `parse_census_batch`), writes hits and misses
+    to `geocodes.json` (local + S3, key = `geocode_key(address, city, state, zip5)`), and returns
+    `{done, found, remaining, total}`. The client loops until remaining is 0 (`anGeocodeAll`), auto-runs
+    on first open when anything is pending, and "Retry not found" re-sends misses with `{retry:true,
+    offset}` (offset based, because a still-unmatched address is written back as a miss). A transport
+    failure returns 502 with a message and caches nothing. Bill reported Render blocking outbound calls
+    to Open-Meteo; if the Census call fails the same way the map falls back to zip centers and says so.
+  - `zip_centroids.json` (PA, NJ, DE, MD, NY; from the `zipcodes` PyPI package) is loaded once by
+    `_zip_centroids()`. Leaflet 1.9.4 + markercluster 1.5.3 come from cdnjs on first open
+    (`anLoadLeaflet`); if that fails the tables still render. Tiles from tile.openstreetmap.org.
+  - Jinja gotcha: `{#` inside the inline CSS/JS starts a Jinja comment and 500s the page
+    (`@media(...){#id{...}}` needs a space after the brace).
+- FAQ: new "Analytics" section (four entries, including "Where do camp families live?") between Camp
+  Snapshot and Camper schedules. README updated.
 - Tested with Flask's test client on two synthetic 60 camper masters (15 dropped, 12 added): headline counts,
   per table totals, tuition rules, CSV, auth gate, plus `node --check` on the inline script and Playwright
   screenshots at 1280 and 390 px. Not yet run against a real camp export; the first real comparison is the
@@ -218,6 +239,7 @@ b1510c5 Add Pizza Order Calculator tab (from Jeanette's request)
 - **Minicamp is flat**, not calculated: `pricing.camp.mini = {5:550, 4:485, 3:440}`, identical for Early Season and Regular; edited in the "Minicamp (flat rates)" table in Rate Settings.
 - Junior 4/3-day derive from the Junior 5-day rate × day factor (single rounding) in BOTH the Rate Sheet and Calculator, not 90% of the 2nd-Grade day-rate (that double-rounded).
 - **Family-contact reports**: build reports that source `families.json` (waiting on the real sample spreadsheet to finalize import column mapping + fields).
+- **Family Map follow-ups**: confirm the Census geocoder is reachable from Render on the first real run (if not, the next option is a small proxy or running the geocode pass locally and uploading `geocodes.json`); a heat layer or drive time rings around the camp if useful.
 - **Analytics follow-ups**: registration timing (needs a registration date column in the export), new families by zip (needs families data for the prior season too), and an optional admin override of the matched pairs when a camper's name is spelled differently across seasons.
 - Optional: disable self-registration (admin-only account creation); inline edit of username; trim `@domain` in the header too (currently only the master blue box does).
 - Password resets are intentionally **admin-driven** (no email provider). Self-service email reset was declined.
