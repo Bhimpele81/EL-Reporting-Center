@@ -464,9 +464,18 @@ def households_from_families(families: list) -> list:
         h = out.get(key)
         if not h:
             h = out[key] = {"key": key, "name": fam, "address": addr, "city": city, "state": state,
-                            "zip": z, "campers": 0, "geo_key": geocode_key(addr, city, state, z)}
+                            "zip": z, "campers": 0, "geo_key": geocode_key(addr, city, state, z),
+                            "members": []}
         h["campers"] += 1
+        nk = _name_key(f"{r.get('last') or ''}, {r.get('first') or ''}")
+        if nk and nk not in h["members"]:
+            h["members"].append(nk)
     return list(out.values())
+
+
+def master_name_keys(records: list) -> set:
+    """Normalized name keys for a parsed master (to tag households by season)."""
+    return {_name_key(r.get("name")) for r in records or [] if r.get("name")}
 
 
 def geocode_key(address: str, city: str, state: str, zip5: str) -> str:
@@ -512,19 +521,32 @@ def parse_census_batch(text: str) -> dict:
     return out
 
 
-def family_map_data(families: list, centroids: dict, geocodes: dict | None = None) -> dict:
+def family_map_data(families: list, centroids: dict, geocodes: dict | None = None,
+                    prior_names: set | None = None, current_names: set | None = None) -> dict:
     """Points for the Family Map.
 
     Each household becomes one point: at its geocoded street address when the cache has one,
     else at its zip code center (flagged approx). centroids: {zip: [lat, lon, city, state]};
     geocodes: {geo_key: {"lat", "lon", "exact", ...} or {"status": "none"}}.
+    prior_names / current_names: name keys from last season's and the upcoming season's masters;
+    each household is tagged "current" (a camper is on the upcoming master), "prior" (only on
+    last season's) or "none" (contacts on file, on neither).
     """
     geocodes = geocodes or {}
+    prior_names = prior_names or set()
+    current_names = current_names or set()
     hh = households_from_families(families)
     points, unmapped = [], []
     n_street = n_zip = n_pending = n_failed = 0
+    seasons = {"current": 0, "prior": 0, "none": 0, "returning": 0}
     by_zip = {}
     for h in hh:
+        in_cur = any(m in current_names for m in h["members"])
+        in_pri = any(m in prior_names for m in h["members"])
+        season = "current" if in_cur else ("prior" if in_pri else "none")
+        seasons[season] += 1
+        if in_cur and in_pri:
+            seasons["returning"] += 1
         g = geocodes.get(h["geo_key"]) if h["geo_key"] else None
         lat = lon = None
         approx = False
@@ -541,24 +563,31 @@ def family_map_data(families: list, centroids: dict, geocodes: dict | None = Non
             if c:
                 lat, lon, approx = c[0], c[1], True
                 n_zip += 1
-        a = by_zip.setdefault(h["zip"], {"families": 0, "campers": 0, "cities": defaultdict(int)})
+        a = by_zip.setdefault(h["zip"], {"families": 0, "campers": 0, "prior": 0, "current": 0,
+                                         "cities": defaultdict(int)})
         a["families"] += 1
         a["campers"] += h["campers"]
+        if in_pri:
+            a["prior"] += 1
+        if in_cur:
+            a["current"] += 1
         if h["city"]:
             a["cities"][h["city"].title()] += 1
         if lat is None:
             unmapped.append({"name": h["name"], "address": h["address"], "city": h["city"],
-                             "zip": h["zip"] or "(blank)", "campers": h["campers"]})
+                             "zip": h["zip"] or "(blank)", "campers": h["campers"], "season": season})
             continue
         points.append({"name": h["name"], "address": h["address"], "city": h["city"], "state": h["state"],
-                       "zip": h["zip"], "lat": lat, "lon": lon, "campers": h["campers"], "approx": approx})
+                       "zip": h["zip"], "lat": lat, "lon": lon, "campers": h["campers"], "approx": approx,
+                       "season": season, "returning": in_cur and in_pri})
     total_f = len(hh)
     areas = []
     for z, a in by_zip.items():
         city_hint = max(a["cities"], key=a["cities"].get) if a["cities"] else ""
         c = centroids.get(z) if z else None
         areas.append({"zip": z or "(blank)", "city": (c[2] if c else "") or city_hint,
-                      "state": (c[3] if c else ""), "families": a["families"], "campers": a["campers"]})
+                      "state": (c[3] if c else ""), "families": a["families"], "campers": a["campers"],
+                      "prior": a["prior"], "current": a["current"], "change": a["current"] - a["prior"]})
     areas.sort(key=lambda x: (-x["families"], -x["campers"], x["zip"]))
     run = 0
     for ar in areas:
@@ -571,6 +600,7 @@ def family_map_data(families: list, centroids: dict, geocodes: dict | None = Non
         "total_families": total_f, "total_campers": sum(h["campers"] for h in hh),
         "street_level": n_street, "zip_level": n_zip, "pending": n_pending, "not_found": n_failed,
         "unmapped_families": len(unmapped),
+        "seasons": seasons, "has_seasons": bool(prior_names or current_names),
         "points": points, "areas": areas, "unmapped": unmapped,
         "camp": {"lat": camp[0], "lon": camp[1], "label": "Elbow Lane Day Camp (Warrington, PA)"} if camp else None,
     }

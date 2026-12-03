@@ -40,6 +40,12 @@ season** (the master already saved in Utilities). The math lives in `analytics.p
   Leaflet.markercluster; hollow dots are households placed at the **zip code center** because the address
   is not located yet or did not match. Star = camp (`CAMP_ZIP` 18976 centroid). Ranked "Most populated
   areas" table by zip with share and cumulative share; "Not on the map" table for the rest.
+  - Season colors: `/api/analytics/map` parses both masters into name key sets (`master_name_keys`) and
+    `family_map_data` tags each household `current` (a camper on the upcoming master; red), `prior` (last
+    season only; yellow) or `none` (contacts on neither; grey, off by default). One markercluster group per
+    color with legend checkboxes; `seasons` totals (`current`, `prior`, `none`, `returning`) feed the tiles;
+    `areas[].prior/current/change` are per zip household counts where prior and current both include
+    returning households. Without any master the map falls back to a single red layer.
   - Geocoding: `POST /api/analytics/geocode` sends up to `_GEOCODE_BATCH` (100) un-cached addresses per
     call to the **US Census batch geocoder** (`CENSUS_BATCH_URL`, multipart CSV, benchmark
     Public_AR_Current, built by `census_batch_csv`, parsed by `parse_census_batch`), writes hits and misses
