@@ -27,7 +27,8 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 from report_processor import process_report, load_bunk_config, save_bunk_config, is_master, parse_master, bunk_snapshot_data
 from analytics import (compare_masters, lost_csv, family_map_data, households_from_families,
-                       census_batch_csv, parse_census_batch, CENSUS_BATCH_URL)
+                       census_batch_csv, parse_census_batch, CENSUS_BATCH_URL,
+                       is_bunk_snapshot, snapshot_to_master_csv)
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -1313,18 +1314,30 @@ def api_analytics_prior():
 
 @app.route("/api/analytics/prior", methods=["POST"])
 def api_analytics_prior_save():
-    """Upload last season's master sheet for the Analytics comparison."""
+    """Upload last season's master sheet for the Analytics comparison. A Bunk Snapshot report
+    (.xlsx) from that season is accepted too and converted to a master on the fly."""
     f = request.files.get("file")
     if not f or not f.filename:
         return jsonify({"error": "No file uploaded."}), 400
     file_bytes = f.read()
+    filename = f.filename
+    converted = False
     if not is_master(file_bytes):
-        return jsonify({"error": "That file doesn't look like a master sheet. "
-                                 "Check that it has the expected camper columns."}), 400
+        if is_bunk_snapshot(file_bytes):
+            try:
+                file_bytes = snapshot_to_master_csv(file_bytes)
+            except Exception as e:
+                return jsonify({"error": f"Could not read that Bunk Snapshot report: {e}"}), 400
+            filename = re.sub(r"\.xlsx?$", "", filename, flags=re.I) + " (from Bunk Snapshot).csv"
+            converted = True
+        else:
+            return jsonify({"error": "That file doesn't look like a master sheet or a Bunk Snapshot report. "
+                                     "Check that it has the expected camper columns."}), 400
     u = _current_user() or {}
-    meta = _save_prior_master(file_bytes, f.filename,
+    meta = _save_prior_master(file_bytes, filename,
                               uploaded_by=u.get("name") or u.get("username") or "",
                               label=request.form.get("label", ""))
+    meta["converted"] = converted
     return jsonify({"loaded": True, **meta})
 
 
@@ -3553,7 +3566,7 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
       <input type="file" id="an-prior-file" accept=".csv,.xlsx,.xls">
       <div class="drop-icon" style="font-size:1.4rem">🗂️</div>
       <div class="drop-text"><strong>Click to choose</strong> or drag &amp; drop <strong>last season's</strong> master sheet</div>
-      <div class="drop-meta">Same format as the regular master sheet (.csv, .xlsx, .xls). The upcoming season is read from the master saved in Utilities.</div>
+      <div class="drop-meta">The master export (.csv, .xlsx, .xls), or a <strong>Bunk Snapshot report</strong> from that season if the export is gone. The upcoming season is read from the master saved in Utilities.</div>
     </div>
     <div class="an-tools" style="margin:.5rem 0 0">
       <button id="an-prior-copy" class="an-btn">📋 Use the current master as last season</button>
@@ -3921,6 +3934,7 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
         <ul>
           <li><strong>Upcoming season</strong>: the master sheet already saved in <strong>Utilities</strong>. Nothing extra to do.</li>
           <li><strong>Last season</strong>: drop last season's master export into the upload box at the top of the tab, or, if the master saved in Utilities is still last season's final sheet, click <strong>Use the current master as last season</strong> to copy it over without re-uploading. Type a short label first (for example <strong>2026</strong>) and it is used in the column headers. It is saved on the server, so you only do this once; use <strong>Clear last season</strong> to remove it.</li>
+          <li><strong>No master export for last season?</strong> Drop a <strong>Bunk Snapshot report</strong> (.xlsx) from that season into the same box. It is converted into a master automatically (name, bunk, weeks, days, age, grade). Extended care and transportation are not in a snapshot, so those read as zero for last season and the revenue estimate covers tuition only.</li>
           <li><strong>Order matters at the turn of the season</strong>: copy or upload last season first, then upload the new season's export in Utilities. The copy button always takes whatever master is saved in Utilities at that moment.</li>
         </ul>
         <p>Re-upload the upcoming master in Utilities as registrations come in and the Analytics numbers update on the next open.</p>
@@ -5960,7 +5974,8 @@ async function uploadPriorMaster(f) {
     const res = await fetch('/api/analytics/prior', {method: 'POST', body: fd});
     const d = await res.json();
     if (!res.ok || d.error) { msg.style.color = '#c0392b'; msg.textContent = d.error || 'Upload failed.'; return; }
-    msg.style.color = '#2e7d32'; msg.textContent = '✓ Last season\'s master saved.';
+    msg.style.color = '#2e7d32';
+    msg.textContent = d.converted ? '✓ Bunk Snapshot report converted and saved as last season\'s master (extended care and transportation are not in a snapshot, so those show as zero for last season).' : '✓ Last season\'s master saved.';
     anLoaded = false; loadAnalytics(true);
   } catch(e) { msg.style.color = '#c0392b'; msg.textContent = 'Network error: ' + e.message; }
 }

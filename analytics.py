@@ -576,6 +576,84 @@ def family_map_data(families: list, centroids: dict, geocodes: dict | None = Non
     }
 
 
+# ---------------------------------------------------------------------------
+# Bunk Snapshot report -> master sheet (for loading a past season when the export is gone)
+# ---------------------------------------------------------------------------
+
+MASTER_HEADER = ["#", "Last", "First", "Bunk", "Session", "Age", "Grade",
+                 "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+                 "Enrollment extra names", "Driver"]
+
+
+def is_bunk_snapshot(file_bytes: bytes) -> bool:
+    """True when the bytes are an xlsx Bunk Snapshot report (a Report sheet whose bunk blocks
+    start with a 'Child, #1 .. #8' header row)."""
+    if file_bytes[:4] != b"PK\x03\x04":
+        return False
+    try:
+        import io
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+        ws = wb["Report"] if "Report" in wb.sheetnames else wb.worksheets[0]
+        for i, row in enumerate(ws.iter_rows(values_only=True, max_row=6)):
+            cells = [str(c).strip() if c is not None else "" for c in row]
+            if cells and cells[0] == "Child" and "#1" in cells and "#8" in cells:
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def snapshot_to_master_rows(file_bytes: bytes) -> tuple:
+    """Rebuild master sheet rows from a Bunk Snapshot report. Returns (rows, warnings);
+    rows[0] is the header. Extended care and driver columns are blank (not in the report)."""
+    import io
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+    ws = wb["Report"] if "Report" in wb.sheetnames else wb.worksheets[0]
+    out, warnings = [list(MASTER_HEADER)], []
+    bunk, n = "", 0
+    for raw in ws.iter_rows(values_only=True):
+        r = list(raw) + [None] * (16 - len(raw))
+        first = r[0]
+        if first is None or str(first).strip() == "":
+            continue
+        label = str(first).strip()
+        if label == "Child" or label.startswith("Total:"):
+            continue
+        week_cells = r[1:9]
+        if all(c is None for c in week_cells):
+            bunk = label
+            continue
+        if not all(c in (0, 1, 0.0, 1.0, None) for c in week_cells):
+            warnings.append(f"skipped unexpected row: {r[:4]}")
+            continue
+        weeks = [int(c or 0) for c in week_cells]
+        session = ", ".join(f"Week {i + 1}" for i, w in enumerate(weeks) if w)
+        days = [("Yes" if r[9 + i] else "No") for i in range(5)]
+        if "," in label:
+            last, firstname = [x.strip() for x in label.split(",", 1)]
+        else:
+            parts = label.split()
+            last, firstname = (parts[-1], " ".join(parts[:-1])) if len(parts) > 1 else (label, "")
+            warnings.append(f"name without a comma, split as Last='{last}' First='{firstname}'")
+        age, grade = r[14], r[15]
+        fmt = lambda v: "" if v is None else (str(int(v)) if isinstance(v, float) and v.is_integer() else str(v))
+        n += 1
+        out.append([str(n), last, firstname, bunk, session, fmt(age), fmt(grade)] + days + ["", ""])
+    return out, warnings
+
+
+def snapshot_to_master_csv(file_bytes: bytes) -> bytes:
+    """Bunk Snapshot report bytes -> master sheet CSV bytes."""
+    import csv
+    import io
+    rows, _ = snapshot_to_master_rows(file_bytes)
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(rows)
+    return buf.getvalue().encode("utf-8")
+
+
 def lost_csv(data: dict) -> str:
     """CSV text of the lost camper list (for the download button)."""
     import csv

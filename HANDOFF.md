@@ -244,7 +244,7 @@ b1510c5 Add Pizza Order Calculator tab (from Jeanette's request)
 - **Family-contact reports**: build reports that source `families.json` (waiting on the real sample spreadsheet to finalize import column mapping + fields).
 - **Recovering a past season's master**: the app keeps one master; uploading the next season overwrites it. If
   a Bunk Snapshot report from the old season still exists (Recent reports, S3, or someone's download),
-  `python tools/snapshot_to_master.py <snapshot.xlsx> <out.csv>` rebuilds a master from its Report sheet
+  the Analytics prior upload accepts the snapshot .xlsx directly (`is_bunk_snapshot` + `snapshot_to_master_csv` in analytics.py convert it on upload), and `python tools/snapshot_to_master.py <snapshot.xlsx> <out.csv>` does the same by hand
   (name, bunk, weeks, days, age, grade; extended care and driver blank). Used Dec 2026 to rebuild the 2026
   master from `Bunk_Snapshot_08182026.xlsx` (568 campers + 6 Staff Transport JCs; weekly and per bunk totals
   matched the report's Totals sheet). Loaded as the Analytics last season sheet.
