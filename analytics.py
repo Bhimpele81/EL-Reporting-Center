@@ -92,6 +92,20 @@ def _bunk_camp_map(config: dict) -> dict:
     return out
 
 
+def is_staff_transport(rec: dict) -> bool:
+    """Staff Transport rows are staff who ride the bus, not campers."""
+    return "staff transport" in (rec.get("bunk") or "").lower()
+
+
+def is_ft_cit(rec: dict, bunk_camp: dict | None = None) -> bool:
+    """Full-time CITs: the oldest group. They cannot re-enroll the next season (aged out)."""
+    bunk = (rec.get("bunk") or "").strip()
+    if bunk.lower().startswith("ft cit"):
+        return True
+    camp = (bunk_camp or {}).get(bunk, "")
+    return camp.lower().startswith("ft cit")
+
+
 def _camp_for(rec: dict, bunk_camp: dict) -> str:
     bunk = (rec.get("bunk") or "").strip()
     if bunk in bunk_camp:
@@ -197,10 +211,13 @@ class _Pricer:
 def compare_masters(prior: list, current: list, config: dict, families: list | None,
                     pricing: dict | None, prior_label: str = "Last season",
                     current_label: str = "Upcoming season") -> dict:
-    prior = prior or []
-    current = current or []
     bunk_camp = _bunk_camp_map(config)
     pricer = _Pricer(pricing)
+    # Staff Transport rows are staff, not campers: drop them from both seasons.
+    staff_prior = sum(1 for r in (prior or []) if is_staff_transport(r))
+    staff_current = sum(1 for r in (current or []) if is_staff_transport(r))
+    prior = [r for r in (prior or []) if not is_staff_transport(r)]
+    current = [r for r in (current or []) if not is_staff_transport(r)]
 
     p_by = {}
     for r in prior:
@@ -210,7 +227,11 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
         c_by.setdefault(_name_key(r.get("name")), r)
     p_keys, c_keys = set(p_by), set(c_by)
     returning_keys = p_keys & c_keys
-    lost_keys = p_keys - c_keys
+    # Last season's FT CITs aged out: they cannot re-enroll, so they are neither lost nor part of
+    # the retention denominator. (If one does show up again, they still count as returning.)
+    aged_out_keys = {k for k, r in p_by.items() if is_ft_cit(r, bunk_camp)} - returning_keys
+    eligible_keys = p_keys - aged_out_keys
+    lost_keys = eligible_keys - returning_keys
     new_keys = c_keys - p_keys
 
     # Family contacts (current season data; used to decorate the lost list when a match exists)
@@ -229,10 +250,11 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
             contact_by_last[lk] = {"phone": f.get("primary_phone") or f.get("secondary_phone") or "",
                                    "email": f.get("primary_email") or f.get("secondary_email") or ""}
 
-    # ---- Families (approximated by last name) ----
+    # ---- Families (approximated by last name); a family whose only campers aged out is not eligible ----
     p_fams = {_last_name(r.get("name")) for r in prior if _last_name(r.get("name"))}
+    p_fams_eligible = {_last_name(p_by[k].get("name")) for k in eligible_keys if _last_name(p_by[k].get("name"))}
     c_fams = {_last_name(r.get("name")) for r in current if _last_name(r.get("name"))}
-    ret_fams = p_fams & c_fams
+    ret_fams = p_fams_eligible & c_fams
 
     # ---- Camper weeks ----
     p_cw = sum(_weeks_count(r) for r in prior)
@@ -240,15 +262,18 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
 
     headline = {
         "prior_campers": len(p_keys), "current_campers": len(c_keys),
+        "aged_out": len(aged_out_keys), "eligible_prior": len(eligible_keys),
+        "staff_excluded_prior": staff_prior, "staff_excluded_current": staff_current,
         "returning": len(returning_keys), "new": len(new_keys), "lost": len(lost_keys),
-        "retention_pct": _pct(len(returning_keys), len(p_keys)),
+        "retention_pct": _pct(len(returning_keys), len(eligible_keys)),
         "new_pct": _pct(len(new_keys), len(c_keys)),
         "change": len(c_keys) - len(p_keys),
         "change_pct": _pct(len(c_keys) - len(p_keys), len(p_keys)),
         "prior_families": len(p_fams), "current_families": len(c_fams),
-        "returning_families": len(ret_fams), "lost_families": len(p_fams - c_fams),
+        "eligible_families": len(p_fams_eligible),
+        "returning_families": len(ret_fams), "lost_families": len(p_fams_eligible - c_fams),
         "new_families": len(c_fams - p_fams),
-        "family_retention_pct": _pct(len(ret_fams), len(p_fams)),
+        "family_retention_pct": _pct(len(ret_fams), len(p_fams_eligible)),
         "prior_camper_weeks": p_cw, "current_camper_weeks": c_cw,
         "prior_avg_weeks": round(p_cw / len(p_keys), 2) if p_keys else 0,
         "current_avg_weeks": round(c_cw / len(c_keys), 2) if c_keys else 0,
@@ -258,6 +283,8 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
     def _ret_table(key_fn, sort_fn=None, label="key"):
         agg = defaultdict(lambda: {"prior": 0, "returned": 0})
         for k, r in p_by.items():
+            if k in aged_out_keys:
+                continue
             g = key_fn(r)
             agg[g]["prior"] += 1
             if k in returning_keys:
@@ -281,13 +308,15 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
     current_by_grade = [{"grade": g or "(blank)", **cg[g]} for g in sorted(cg, key=_grade_sort)]
 
     # ---- By camp (both seasons) ----
-    camps = defaultdict(lambda: {"prior": 0, "returned": 0, "current": 0, "returning": 0, "new": 0,
-                                 "prior_rev": 0.0, "current_rev": 0.0})
+    camps = defaultdict(lambda: {"prior": 0, "returned": 0, "aged_out": 0, "current": 0, "returning": 0,
+                                 "new": 0, "prior_rev": 0.0, "current_rev": 0.0})
     for k, r in p_by.items():
         c = _camp_for(r, bunk_camp)
         camps[c]["prior"] += 1
         if k in returning_keys:
             camps[c]["returned"] += 1
+        elif k in aged_out_keys:
+            camps[c]["aged_out"] += 1
     for k, r in c_by.items():
         c = _camp_for(r, bunk_camp)
         camps[c]["current"] += 1
@@ -339,8 +368,9 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
     by_camp = []
     for name in sorted(camps, key=_camp_sort):
         a = camps[name]
-        by_camp.append({"camp": name, "prior": a["prior"], "returned": a["returned"],
-                        "lost": a["prior"] - a["returned"], "rate": _pct(a["returned"], a["prior"]),
+        eligible = a["prior"] - a["aged_out"]
+        by_camp.append({"camp": name, "prior": a["prior"], "returned": a["returned"], "aged_out": a["aged_out"],
+                        "lost": eligible - a["returned"], "rate": _pct(a["returned"], eligible),
                         "current": a["current"], "returning": a["returning"], "new": a["new"],
                         "change": a["current"] - a["prior"],
                         "prior_rev": round(a["prior_rev"]), "current_rev": round(a["current_rev"]),
@@ -475,7 +505,7 @@ def households_from_families(families: list) -> list:
 
 def master_name_keys(records: list) -> set:
     """Normalized name keys for a parsed master (to tag households by season)."""
-    return {_name_key(r.get("name")) for r in records or [] if r.get("name")}
+    return {_name_key(r.get("name")) for r in records or [] if r.get("name") and not is_staff_transport(r)}
 
 
 def geocode_key(address: str, city: str, state: str, zip5: str) -> str:

@@ -17,6 +17,12 @@ season** (the master already saved in Utilities). The math lives in `analytics.p
 - `POST /api/analytics/prior/from-current` copies the saved current master into the prior slot (button "Use the
   current master as last season"), for the turn of the season when the saved master is still last year's final
   sheet and the new export has not been uploaded yet. Order matters: copy first, then upload the new export.
+- Two counting rules from Bill (Dec 2026): **Staff Transport** rows are staff who ride the bus, dropped from
+  both masters before anything is counted (`is_staff_transport`; `staff_excluded_prior/current` in the
+  headline). **Last season's FT CITs aged out** (`is_ft_cit`): they stay in last season's camper count and
+  revenue, but are not lost and not in the retention denominator (`eligible_prior` = prior minus
+  `aged_out`; retention = returning / eligible; by camp has an Aged out column; grade and bunk retention
+  tables and the lost list skip them; a family whose only campers aged out is not an eligible family).
 - Labels: prior = saved `label` on upload, else a 4 digit year in the filename, else `pricing.season_label`;
   current = year in the current master filename, else `pricing.proposed_label` (`_season_label_from`).
 - Revenue estimate (`_Pricer`): both seasons priced at today's `pricing.camp.tiers.Final` by week count,

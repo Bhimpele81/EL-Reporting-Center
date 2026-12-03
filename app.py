@@ -3965,7 +3965,7 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
       <div class="faq-body">
         <p>Campers are matched across the two sheets by <strong>name</strong> (Last, First). Families are grouped by <strong>last name</strong>, which is close but not perfect for blended families.</p>
         <ul>
-          <li><strong>Returned</strong>: on both sheets. <strong>Lost</strong>: on last season's sheet only. <strong>New</strong>: on the upcoming sheet only. <strong>Retention</strong> = returned divided by last season's count.</li>
+          <li><strong>Returned</strong>: on both sheets. <strong>Aged out</strong>: last season's FT CITs, who cannot re-enroll. <strong>Lost</strong>: on last season's sheet only, not counting the aged out. <strong>New</strong>: on the upcoming sheet only. <strong>Retention</strong> = returned divided by eligible (last season's count minus aged out). <strong>Staff Transport</strong> rows are staff who ride the bus and are left out of every number.</li>
           <li><strong>Overview</strong>: headline tiles plus the by camp table. <strong>Retention</strong>: by last season's grade and bunk, and the upcoming season by grade split into returning vs new.</li>
           <li><strong>Enrollment</strong>: campers per week (#1 to #8), weeks per camper, 5/4/3 day mix, and AM/PM extended care and transportation counts.</li>
           <li><strong>Lost &amp; New</strong>: the camper lists. The lost list has a search box, phone and email from Family Contacts when available, and a <strong>Download CSV</strong> button for a call or email list.</li>
@@ -5749,20 +5749,20 @@ function anRenderOverview(d) {
   const h = d.headline, L = d.labels, R = d.revenue;
   let out = '<div class="an-kpis">';
   out += anKpi('Campers', anNum(h.prior_campers) + ' → ' + anNum(h.current_campers), anDelta(h.change) + (h.change_pct != null ? ' (' + anDeltaPct(h.change_pct) + ')' : '') + ' vs ' + famEsc(L.prior));
-  out += anKpi('Camper retention', anPct(h.retention_pct), anNum(h.returning) + ' of ' + anNum(h.prior_campers) + ' returned');
+  out += anKpi('Camper retention', anPct(h.retention_pct), anNum(h.returning) + ' of ' + anNum(h.eligible_prior) + ' eligible returned' + (h.aged_out ? ' (' + anNum(h.aged_out) + ' FT CITs aged out)' : ''));
   out += anKpi('New campers', anNum(h.new), anPct(h.new_pct) + ' of ' + famEsc(L.current));
-  out += anKpi('Lost campers', anNum(h.lost), 'enrolled ' + famEsc(L.prior) + ', not yet ' + famEsc(L.current));
-  out += anKpi('Family retention', anPct(h.family_retention_pct), anNum(h.returning_families) + ' of ' + anNum(h.prior_families) + ' families (by last name)');
+  out += anKpi('Lost campers', anNum(h.lost), 'eligible ' + famEsc(L.prior) + ' campers not yet on ' + famEsc(L.current));
+  out += anKpi('Family retention', anPct(h.family_retention_pct), anNum(h.returning_families) + ' of ' + anNum(h.eligible_families) + ' eligible families (by last name)');
   out += anKpi('Families', anNum(h.prior_families) + ' → ' + anNum(h.current_families), anNum(h.new_families) + ' new, ' + anNum(h.lost_families) + ' lost');
   out += anKpi('Avg weeks per camper', h.prior_avg_weeks + ' → ' + h.current_avg_weeks, anDelta(Math.round((h.current_avg_weeks - h.prior_avg_weeks) * 100) / 100) + ' weeks');
   out += anKpi('Camper weeks', anNum(h.prior_camper_weeks) + ' → ' + anNum(h.current_camper_weeks), anDelta(h.current_camper_weeks - h.prior_camper_weeks));
   if (R && R.has_rates) out += anKpi('Est. revenue', anMoney(R.prior_total) + ' → ' + anMoney(R.current_total), anDelta(R.change, true) + (R.change_pct != null ? ' (' + anDeltaPct(R.change_pct) + ')' : ''));
   out += '</div>';
   out += '<div class="an-sec">By camp</div>';
-  const rows = d.by_camp.map(c => ({cells: [famEsc(c.camp), anNum(c.prior), anNum(c.returned), anNum(c.lost), anPct(c.rate), anNum(c.new), anNum(c.current), anDelta(c.change)]}));
-  rows.push({total: true, cells: ['Total', anNum(h.prior_campers), anNum(h.returning), anNum(h.lost), anPct(h.retention_pct), anNum(h.new), anNum(h.current_campers), anDelta(h.change)]});
-  out += anTbl(['Camp', L.prior, 'Returned', 'Lost', 'Retention', 'New', L.current, 'Change'], rows);
-  out += '<div class="an-note">Campers are matched across seasons by name. "Returned" and "Lost" count by the camp the camper was in last season; "New" by this season\'s camp.</div>';
+  const rows = d.by_camp.map(c => ({cells: [famEsc(c.camp), anNum(c.prior), anNum(c.returned), c.aged_out ? anNum(c.aged_out) : '', anNum(c.lost), c.rate == null ? (c.aged_out ? 'aged out' : '') : anPct(c.rate), anNum(c.new), anNum(c.current), anDelta(c.change)]}));
+  rows.push({total: true, cells: ['Total', anNum(h.prior_campers), anNum(h.returning), anNum(h.aged_out), anNum(h.lost), anPct(h.retention_pct), anNum(h.new), anNum(h.current_campers), anDelta(h.change)]});
+  out += anTbl(['Camp', L.prior, 'Returned', 'Aged out', 'Lost', 'Retention', 'New', L.current, 'Change'], rows);
+  out += '<div class="an-note">Campers are matched across seasons by name. "Returned", "Aged out" and "Lost" count by the camp the camper was in last season; "New" by this season\'s camp. FT CITs cannot re-enroll, so they are aged out rather than lost, and retention is returned divided by eligible (' + famEsc(L.prior) + ' minus aged out). Staff Transport rows are staff and are left out of every count' + ((h.staff_excluded_prior || h.staff_excluded_current) ? ' (' + anNum(h.staff_excluded_prior) + ' in ' + famEsc(L.prior) + ', ' + anNum(h.staff_excluded_current) + ' in ' + famEsc(L.current) + ')' : '') + '.</div>';
   document.getElementById('an-overview').innerHTML = out;
 }
 
@@ -5770,16 +5770,16 @@ function anRenderRetention(d) {
   const L = d.labels, h = d.headline;
   let out = '<div class="an-sec">Retention by last season\'s grade</div>';
   let rows = d.retention_by_grade.map(g => ({cells: [famEsc(g.grade), anNum(g.prior), anNum(g.returned), anNum(g.lost), anPct(g.rate)]}));
-  rows.push({total: true, cells: ['Total', anNum(h.prior_campers), anNum(h.returning), anNum(h.lost), anPct(h.retention_pct)]});
-  out += anTbl(['Grade (' + L.prior + ')', 'Campers', 'Returned', 'Lost', 'Retention'], rows);
-  out += '<div class="an-note">Grade is the camper\'s grade as listed on last season\'s sheet. A low rate in the top grade is normal aging out; a dip in the middle is worth a look.</div>';
+  rows.push({total: true, cells: ['Total', anNum(h.eligible_prior), anNum(h.returning), anNum(h.lost), anPct(h.retention_pct)]});
+  out += anTbl(['Grade (' + L.prior + ')', 'Eligible', 'Returned', 'Lost', 'Retention'], rows);
+  out += '<div class="an-note">Grade is the camper\'s grade as listed on last season\'s sheet. FT CITs are left out because they aged out' + (h.aged_out ? ' (' + anNum(h.aged_out) + ')' : '') + '. A dip in the middle grades is worth a look.</div>';
   out += '<div class="an-sec">' + famEsc(L.current) + ' by grade: returning vs new</div>';
   rows = d.current_by_grade.map(g => ({cells: [famEsc(g.grade), anNum(g.returning), anNum(g.new), anNum(g.current), g.current ? anPct(100 * g.new / g.current) : '']}));
   rows.push({total: true, cells: ['Total', anNum(h.returning), anNum(h.new), anNum(h.current_campers), anPct(h.new_pct)]});
   out += anTbl(['Grade (' + L.current + ')', 'Returning', 'New', 'Total', 'New share'], rows);
   out += '<div class="an-sec">Retention by last season\'s bunk</div>';
   rows = d.retention_by_bunk.map(b => ({cells: [famEsc(b.bunk), anNum(b.prior), anNum(b.returned), anNum(b.lost), anPct(b.rate)]}));
-  out += anTbl(['Bunk (' + L.prior + ')', 'Campers', 'Returned', 'Lost', 'Retention'], rows);
+  out += anTbl(['Bunk (' + L.prior + ')', 'Eligible', 'Returned', 'Lost', 'Retention'], rows);
   document.getElementById('an-retention').innerHTML = out;
 }
 
@@ -5820,7 +5820,7 @@ function anRenderRevenue(d) {
   out += anKpi('Avg tuition per camper', anMoney(R.prior_avg_tuition) + ' → ' + anMoney(R.current_avg_tuition), anDelta(R.current_avg_tuition - R.prior_avg_tuition, true));
   out += anKpi('Tuition from returning', anMoney(R.returning_tuition), anNum(h.returning) + ' campers');
   out += anKpi('Tuition from new', anMoney(R.new_tuition), anNum(h.new) + ' campers');
-  out += anKpi('Tuition lost', anMoney(R.lost_tuition), anNum(h.lost) + ' campers from ' + famEsc(L.prior));
+  out += anKpi('Tuition lost', anMoney(R.lost_tuition), anNum(h.lost) + ' eligible campers from ' + famEsc(L.prior) + ' (aged out FT CITs not counted)');
   out += '</div>';
   out += '<div class="an-sec">Estimated revenue by line</div>';
   const line = (label, a, b) => ({cells: [label, anMoney(a), anMoney(b), anDelta(b - a, true), a ? anDeltaPct(100 * (b - a) / a) : '']});
@@ -5846,7 +5846,7 @@ function anRenderCampers(d) {
   out += '<div class="an-tools"><input type="text" class="snap-search" id="an-lost-search" placeholder="Search name, bunk, camp…" value="' + famEsc(anLostFilter) + '" style="margin:0;max-width:300px"><a class="an-btn" href="/api/analytics/lost.csv">⬇ Download CSV</a></div>';
   out += anTbl(['Camper', 'Bunk (' + L.prior + ')', 'Camp', 'Grade', 'Age', 'Weeks', 'Est. tuition', 'Phone', 'Email'],
     lost.map(x => ({cells: [famEsc(x.name), famEsc(x.bunk), famEsc(x.camp), famEsc(x.grade), famEsc(x.age), anNum(x.weeks), anMoney(x.tuition), famEsc(x.phone), famEsc(x.email)]})));
-  out += '<div class="an-note">Phone and email come from Family Contacts when the camper or a sibling is still on file. Lost means not on the upcoming master yet; many of these simply have not registered.</div>';
+  out += '<div class="an-note">Phone and email come from Family Contacts when the camper or a sibling is still on file. Lost means an eligible camper not on the upcoming master yet; many of these simply have not registered. Last season\'s FT CITs' + (d.headline.aged_out ? ' (' + anNum(d.headline.aged_out) + ')' : '') + ' aged out and are not listed. Staff Transport rows are never counted.</div>';
   out += '<div class="an-sec">New campers: on ' + famEsc(L.current) + ', not on ' + famEsc(L.prior) + ' (' + anNum(d.new.length) + ')</div>';
   out += anTbl(['Camper', 'Bunk (' + L.current + ')', 'Camp', 'Grade', 'Age', 'Weeks', 'Est. tuition', 'Sibling of returning family'],
     d.new.map(x => ({cells: [famEsc(x.name), famEsc(x.bunk), famEsc(x.camp), famEsc(x.grade), famEsc(x.age), anNum(x.weeks), anMoney(x.tuition), x.sibling_returning ? 'Yes' : '']})));
