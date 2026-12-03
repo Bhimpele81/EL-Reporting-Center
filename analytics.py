@@ -19,9 +19,16 @@ from collections import defaultdict
 _GRADE_ORDER = ["PS", "PK", "K"] + [str(i) for i in range(1, 13)]
 
 
+_ROLE_TAG_RE = re.compile(r"\s*[-(]\s*(jc|cit|lit|staff)\)?\s*$", re.I)
+
+
 def _name_key(name: str) -> str:
-    """Normalize 'Last, First' for cross-season matching."""
+    """Normalize 'Last, First' for cross-season matching. Role tags the camp system appends to
+    the last name, such as 'Porter - JC', are dropped so the person matches their contact record."""
     s = str(name or "").lower()
+    if "," in s:
+        last, first = s.split(",", 1)
+        s = _ROLE_TAG_RE.sub("", last) + "," + first
     s = re.sub(r"[^a-z0-9, ]+", "", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
@@ -417,28 +424,32 @@ def parse_census_batch(text: str) -> dict:
 
 
 def family_map_data(families: list, centroids: dict, geocodes: dict | None = None,
-                    prior_names: set | None = None, current_names: set | None = None) -> dict:
+                    prior_names: set | None = None, current_names: set | None = None,
+                    aged_names: set | None = None) -> dict:
     """Points for the Family Map.
 
     Each household becomes one point: at its geocoded street address when the cache has one,
     else at its zip code center (flagged approx). centroids: {zip: [lat, lon, city, state]};
     geocodes: {geo_key: {"lat", "lon", "exact", ...} or {"status": "none"}}.
     prior_names / current_names: name keys from last season's and the upcoming season's masters;
-    each household is tagged "current" (a camper is on the upcoming master), "prior" (only on
-    last season's) or "none" (contacts on file, on neither).
+    aged_names: last season's FT CITs, who cannot re-enroll. Each household is tagged "current"
+    (a camper is on the upcoming master), "prior" (only on last season's, still eligible), "aged"
+    (its only last season campers aged out) or "none" (contacts on file, on neither master).
     """
     geocodes = geocodes or {}
     prior_names = prior_names or set()
     current_names = current_names or set()
+    aged_names = aged_names or set()
     hh = households_from_families(families)
     points, unmapped = [], []
     n_street = n_zip = n_pending = n_failed = 0
-    seasons = {"current": 0, "prior": 0, "none": 0, "returning": 0}
+    seasons = {"current": 0, "prior": 0, "aged": 0, "none": 0, "returning": 0}
     by_zip = {}
     for h in hh:
         in_cur = any(m in current_names for m in h["members"])
         in_pri = any(m in prior_names for m in h["members"])
-        season = "current" if in_cur else ("prior" if in_pri else "none")
+        eligible_pri = any(m in prior_names and m not in aged_names for m in h["members"])
+        season = "current" if in_cur else ("prior" if eligible_pri else ("aged" if in_pri else "none"))
         seasons[season] += 1
         if in_cur and in_pri:
             seasons["returning"] += 1

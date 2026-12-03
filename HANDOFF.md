@@ -49,6 +49,10 @@ season** (the master already saved in Utilities). The math lives in `analytics.p
     color with legend checkboxes; `seasons` totals (`current`, `prior`, `none`, `returning`) feed the tiles;
     `areas[].prior/current/change` are per zip household counts where prior and current both include
     returning households. Without any master the map falls back to a single red layer.
+  - Name matching drops role tags the camp system appends to a last name ("Porter - JC, Ethan" matches
+    the "Porter, Ethan" contact; `_ROLE_TAG_RE` in `_name_key`, shared by the season comparison). A
+    household whose only last season camper was an FT CIT is tagged `aged` and drawn grey with the
+    "none" layer (both are "not a prospect"); `seasons.aged` is reported separately.
   - Geocoding: `POST /api/analytics/geocode` sends up to `_GEOCODE_BATCH` (100) un-cached addresses per
     call to the **US Census batch geocoder** (`CENSUS_BATCH_URL`, multipart CSV, benchmark
     Public_AR_Current, built by `census_batch_csv`, parsed by `parse_census_batch`), writes hits and misses

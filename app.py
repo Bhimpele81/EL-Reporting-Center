@@ -28,7 +28,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from report_processor import process_report, load_bunk_config, save_bunk_config, is_master, parse_master, bunk_snapshot_data
 from analytics import (compare_masters, lost_csv, family_map_data, households_from_families,
                        census_batch_csv, parse_census_batch, CENSUS_BATCH_URL,
-                       is_bunk_snapshot, snapshot_to_master_csv, master_name_keys)
+                       is_bunk_snapshot, snapshot_to_master_csv, master_name_keys, is_ft_cit)
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -1414,7 +1414,7 @@ def api_analytics_map():
     """Family Contacts as map points: street level where geocoded, zip center otherwise.
     Households are tagged by season from the two masters (last season / upcoming)."""
     fams = _families_load().get("families", [])
-    prior_names, current_names = set(), set()
+    prior_names, current_names, aged_names = set(), set(), set()
     cur_meta, pri_meta = _load_master_meta() or {}, _load_prior_master_meta() or {}
     pricing = _pricing_load()
     try:
@@ -1423,10 +1423,12 @@ def api_analytics_map():
             current_names = master_name_keys(parse_master(b) or [])
         b = _load_prior_master()
         if b:
-            prior_names = master_name_keys(parse_master(b) or [])
+            prior_recs = parse_master(b) or []
+            prior_names = master_name_keys(prior_recs)
+            aged_names = master_name_keys([r for r in prior_recs if is_ft_cit(r)])
     except Exception:
         pass
-    data = family_map_data(fams, _zip_centroids(), _geocodes_load(), prior_names, current_names)
+    data = family_map_data(fams, _zip_centroids(), _geocodes_load(), prior_names, current_names, aged_names)
     data["has_families"] = bool(fams)
     data["labels"] = {"prior": _season_label_from(pri_meta, str(pricing.get("season_label") or "Last season")) if prior_names else "Last season",
                       "current": _season_label_from(cur_meta, str(pricing.get("proposed_label") or "Upcoming season")) if current_names else "Upcoming season"}
@@ -3976,7 +3978,7 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
       <div class="faq-body">
         <p>Open <strong>📈 Analytics</strong> and click <strong>Family Map</strong>. Every household in <strong>Family Contacts</strong> (imported in Utilities) is a dot at its <strong>street address</strong>. Nearby households cluster into a numbered circle; zoom in or click a circle to spread them out. Click a dot for the family, address and camper count. The star is the camp.</p>
         <ul>
-          <li><strong>Colors.</strong> <strong>Red</strong> households have a camper on the upcoming season's master (returning or new). <strong>Yellow</strong> households were on last season's master only, so they have not enrolled yet. <strong>Grey</strong> (off by default) are contacts on neither. Each color clusters on its own, and the legend checkboxes switch a color on or off. The areas table shows last season and upcoming counts per zip with the change.</li>
+          <li><strong>Colors.</strong> <strong>Red</strong> households have a camper on the upcoming season's master (returning or new). <strong>Yellow</strong> households were on last season's master only, so they have not enrolled yet. <strong>Grey</strong> (off by default) are not prospects: last season's camper was an FT CIT who aged out, or the household is in Family Contacts without appearing on either master, such as a family that registered and then withdrew. Names are matched after dropping role tags like "- JC" that the camp system adds to a last name. Each color clusters on its own, and the legend checkboxes switch a color on or off. The areas table shows last season and upcoming counts per zip with the change.</li>
           <li><strong>Locating addresses.</strong> The first time the map opens it sends the addresses to the US Census Bureau geocoder (free, no account) in batches and saves the results on the server. After that only new or changed addresses are looked up, with the <strong>Locate new addresses</strong> button or automatically on open.</li>
           <li><strong>Hollow dots</strong> are households shown at the center of their zip code because the address has not been located yet or did not match (PO boxes, typos). <strong>Retry not found</strong> tries those again, for example after fixing the address in Families.</li>
           <li>The <strong>Most populated areas</strong> table ranks every zip code with its share and a running cumulative share, so you can see how many zips cover, say, 80% of families.</li>
@@ -5852,7 +5854,7 @@ async function loadFamilyMap(force) {
   if (d.has_seasons) {
     out += anKpi('<span class="an-dot an-dot-red"></span>' + LC + ' families', anNum(SEA.current), anNum(SEA.returning) + ' returning, ' + anNum((SEA.current || 0) - (SEA.returning || 0)) + ' new');
     out += anKpi('<span class="an-dot an-dot-yellow"></span>' + LP + ' only', anNum(SEA.prior), 'not yet enrolled for ' + LC);
-    if (SEA.none) out += anKpi('<span class="an-dot an-dot-grey"></span>On neither master', anNum(SEA.none), 'contacts on file only');
+    if (SEA.aged || SEA.none) out += anKpi('<span class="an-dot an-dot-grey"></span>Not a prospect', anNum((SEA.aged || 0) + (SEA.none || 0)), (SEA.aged ? anNum(SEA.aged) + ' aged out (FT CIT)' : '') + (SEA.aged && SEA.none ? ', ' : '') + (SEA.none ? anNum(SEA.none) + ' in Family Contacts only' : ''));
   }
   out += anKpi('At street address', anNum(d.street_level), anPct(100 * d.street_level / (d.total_families || 1)) + ' of families');
   out += anKpi('At zip center only', anNum(d.zip_level), (d.pending ? anNum(d.pending) + ' not located yet' : '') + (d.pending && d.not_found ? ', ' : '') + (d.not_found ? anNum(d.not_found) + ' not found' : '') || 'all located');
@@ -5869,7 +5871,7 @@ async function loadFamilyMap(force) {
     out += '<div class="an-legend">' +
       '<label><input type="checkbox" id="an-lg-current" checked> <span class="an-dot an-dot-red"></span>' + LC + ' (' + anNum(SEA.current) + ')</label>' +
       '<label><input type="checkbox" id="an-lg-prior" checked> <span class="an-dot an-dot-yellow"></span>' + LP + ' only (' + anNum(SEA.prior) + ')</label>' +
-      (SEA.none ? '<label><input type="checkbox" id="an-lg-none"> <span class="an-dot an-dot-grey"></span>On neither master (' + anNum(SEA.none) + ')</label>' : '') +
+      ((SEA.aged || SEA.none) ? '<label><input type="checkbox" id="an-lg-none"> <span class="an-dot an-dot-grey"></span>Aged out or contacts only (' + anNum((SEA.aged || 0) + (SEA.none || 0)) + ')</label>' : '') +
       '<span style="color:#888;font-size:.78rem">Hollow dot = placed at the zip code center</span></div>';
   }
   out += '<div id="an-map-canvas"></div>';
@@ -5885,7 +5887,7 @@ async function loadFamilyMap(force) {
     out += '<div class="an-sec">Not on the map</div>';
     out += anTbl(['Family', 'Address', 'City', 'Zip', 'Campers'], d.unmapped.map(u => ({cells: [famEsc(u.name), famEsc(u.address), famEsc(u.city), famEsc(u.zip), anNum(u.campers)]})));
   }
-  out += '<div class="an-note">One dot per household from Family Contacts (grouped the same way as the Families tab), placed at the street address once it has been located. ' + (d.has_seasons ? 'Red households have a camper on the ' + LC + ' master (returning or new); yellow households were on the ' + LP + ' master only; grey are contacts on neither. Each color clusters separately, so a red and a yellow circle can sit side by side in the same town. ' : '') + 'Zoom or click a circle to spread it out. Hollow dots sit at the zip code center because the address has not been located or did not match. The star marks the camp. Addresses are located with the US Census Bureau geocoder and the results are saved, so only new or changed addresses need locating. Map data from OpenStreetMap.</div>';
+  out += '<div class="an-note">One dot per household from Family Contacts (grouped the same way as the Families tab), placed at the street address once it has been located. ' + (d.has_seasons ? 'Red households have a camper on the ' + LC + ' master (returning or new); yellow households were on the ' + LP + ' master only and can still enroll; grey households are not prospects: their only ' + LP + ' camper was an FT CIT who aged out, or they are in Family Contacts without being on either master (for example a family that registered and then withdrew). Each color clusters separately, so a red and a yellow circle can sit side by side in the same town. ' : '') + 'Zoom or click a circle to spread it out. Hollow dots sit at the zip code center because the address has not been located or did not match. The star marks the camp. Addresses are located with the US Census Bureau geocoder and the results are saved, so only new or changed addresses need locating. Map data from OpenStreetMap.</div>';
   el.innerHTML = out;
   anMapLoaded = true;
   const runBtn = document.getElementById('an-geo-run'), retryBtn = document.getElementById('an-geo-retry');
@@ -5907,7 +5909,7 @@ async function loadFamilyMap(force) {
   const COLORS = {current: {fill: '192,57,43', ring: '109,31,47', text: '#fff'},
                   prior:   {fill: '227,181,5',  ring: '160,120,0',  text: '#3a2a00'},
                   none:    {fill: '150,150,150', ring: '90,90,90',  text: '#fff'}};
-  const seasonOf = p => (d.has_seasons ? (p.season || 'none') : 'current');
+  const seasonOf = p => (d.has_seasons ? ((p.season === 'aged' ? 'none' : p.season) || 'none') : 'current');
   const mkCluster = key => L.markerClusterGroup({
     maxClusterRadius: 60, showCoverageOnHover: false, spiderfyOnMaxZoom: true, disableClusteringAtZoom: 16,
     iconCreateFunction: c => {
@@ -5918,14 +5920,14 @@ async function loadFamilyMap(force) {
     }
   });
   const groups = {current: mkCluster('current'), prior: mkCluster('prior'), none: mkCluster('none')};
-  const seasonLabel = {current: LC + (d.has_seasons ? '' : ''), prior: LP + ' only', none: 'On neither master'};
+  const seasonLabel = {current: LC, prior: LP + ' only, not yet enrolled', none: 'In Family Contacts only (on neither master)'};
   d.points.forEach(p => {
     const key = seasonOf(p), col = COLORS[key];
     const m = L.circleMarker([p.lat, p.lon], p.approx
       ? {radius: 6, color: 'rgb(' + col.ring + ')', weight: 2, fillColor: '#fff', fillOpacity: .9}
       : {radius: 6, color: 'rgb(' + col.ring + ')', weight: 1, fillColor: 'rgb(' + col.fill + ')', fillOpacity: .9});
     const where = [p.address, p.city + (p.state ? ', ' + p.state : '') + (p.zip ? ' ' + p.zip : '')].filter(Boolean).join('<br>');
-    m.bindPopup('<div class="an-map-pop"><b>' + famEsc(p.name) + '</b><br>' + famEsc(where).replace(/&lt;br&gt;/g, '<br>') + '<br>' + anNum(p.campers) + ' camper' + (p.campers === 1 ? '' : 's') + (d.has_seasons ? '<br>' + (p.returning ? 'Returning (' + LP + ' and ' + LC + ')' : seasonLabel[key]) : '') + (p.approx ? '<br><i>Shown at the zip code center</i>' : '') + '</div>');
+    m.bindPopup('<div class="an-map-pop"><b>' + famEsc(p.name) + '</b><br>' + famEsc(where).replace(/&lt;br&gt;/g, '<br>') + '<br>' + anNum(p.campers) + ' camper' + (p.campers === 1 ? '' : 's') + (d.has_seasons ? '<br>' + (p.returning ? 'Returning (' + LP + ' and ' + LC + ')' : (p.season === 'aged' ? 'Aged out (FT CIT in ' + LP + ')' : seasonLabel[key])) : '') + (p.approx ? '<br><i>Shown at the zip code center</i>' : '') + '</div>');
     groups[key].addLayer(m);
   });
   map.addLayer(groups.current); map.addLayer(groups.prior);
