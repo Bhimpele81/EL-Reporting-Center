@@ -5854,12 +5854,16 @@ async function loadFamilyMap(force) {
   const map = L.map(canvas, {scrollWheelZoom: false}).setView(center, 11);
   anMapObj = map;
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
+  // Cluster circles grow with the number of families (square root scale, so area tracks the count),
+  // anchored to the size of the whole family list so the biggest areas stand out at every zoom level.
+  const clusterRef = Math.max(10, Math.round(d.points.length * 0.3));
   const cluster = L.markerClusterGroup({
-    maxClusterRadius: 48, showCoverageOnHover: false, spiderfyOnMaxZoom: true, disableClusteringAtZoom: 16,
+    maxClusterRadius: 60, showCoverageOnHover: false, spiderfyOnMaxZoom: true, disableClusteringAtZoom: 16,
     iconCreateFunction: c => {
       const n = c.getChildCount();
-      const size = n < 10 ? 30 : n < 50 ? 38 : n < 150 ? 46 : 56;
-      return L.divIcon({html: '<div style="width:' + size + 'px;height:' + size + 'px;border-radius:50%;background:rgba(109,31,47,.55);border:3px solid rgba(109,31,47,.85);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:' + (n < 150 ? 13 : 14) + 'px;font-family:DM Sans,sans-serif">' + n + '</div>', className: '', iconSize: [size, size]});
+      const size = Math.round(26 + 44 * Math.min(1, Math.sqrt(n / clusterRef)));
+      const alpha = (0.4 + 0.4 * Math.min(1, n / clusterRef)).toFixed(2);
+      return L.divIcon({html: '<div style="width:' + size + 'px;height:' + size + 'px;border-radius:50%;background:rgba(192,57,43,' + alpha + ');border:3px solid rgba(109,31,47,.9);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:' + (size < 40 ? 12 : size < 56 ? 14 : 16) + 'px;font-family:DM Sans,sans-serif;text-shadow:0 0 2px rgba(0,0,0,.4)">' + n + '</div>', className: '', iconSize: [size, size]});
     }
   });
   d.points.forEach(p => {
