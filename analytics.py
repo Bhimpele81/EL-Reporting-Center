@@ -89,12 +89,35 @@ def _time_label(t) -> str:
         return str(t)
 
 
+def _bunk_number(bunk: str):
+    m = re.match(r"^\s*(\d+)", str(bunk or ""))
+    return int(m.group(1)) if m else None
+
+
 def _bunk_camp_map(config: dict) -> dict:
-    """bunk name -> camp name, from bunk_config."""
-    out = {}
+    """bunk name -> camp name from bunk_config, plus two fallbacks under reserved keys because
+    bunk names change from season to season while the numbering stays put:
+    "__num__": {bunk number: camp} and "__ranges__": [(lo, hi, camp)] from each camp's numbers."""
+    out, nums, ranges = {}, {}, []
     for camp in (config or {}).get("camps", []):
+        cname = camp.get("name") or ""
+        cnums = []
         for b in camp.get("bunks", []):
-            out[(b.get("name") or "").strip()] = camp.get("name") or ""
+            name = (b.get("name") or "").strip()
+            out[name] = cname
+            n = _bunk_number(name)
+            if n is None and b.get("number") not in (None, "", 99):
+                try:
+                    n = int(b.get("number"))
+                except (TypeError, ValueError):
+                    n = None
+            if n is not None:
+                nums.setdefault(n, cname)
+                cnums.append(n)
+        if cnums:
+            ranges.append((min(cnums), max(cnums), cname))
+    out["__num__"] = nums
+    out["__ranges__"] = ranges
     return out
 
 
@@ -113,12 +136,22 @@ def is_ft_cit(rec: dict, bunk_camp: dict | None = None) -> bool:
 
 
 def _camp_for(rec: dict, bunk_camp: dict) -> str:
+    """Camp for a camper's bunk: exact name in Bunks & Camps, else the camp of the bunk with the
+    same number, else the camp whose number range covers it, else FT CITs by name, else Other."""
     bunk = (rec.get("bunk") or "").strip()
     if bunk in bunk_camp:
         return bunk_camp[bunk]
     bl = bunk.lower()
     if "ft cit" in bl:
         return "FT CITs"
+    n = _bunk_number(bunk)
+    if n is not None:
+        by_num = bunk_camp.get("__num__") or {}
+        if n in by_num:
+            return by_num[n]
+        for lo, hi, cname in bunk_camp.get("__ranges__") or []:
+            if lo <= n <= hi:
+                return cname
     return "Unassigned" if not bunk else "Other"
 
 
@@ -127,8 +160,13 @@ def _camp_for(rec: dict, bunk_camp: dict) -> str:
 # ---------------------------------------------------------------------------
 
 def compare_masters(prior: list, current: list, config: dict, families: list | None,
-                    prior_label: str = "Last season", current_label: str = "Upcoming season") -> dict:
+                    prior_label: str = "Last season", current_label: str = "Upcoming season",
+                    prior_bunk_camps: dict | None = None, current_bunk_camps: dict | None = None) -> dict:
+    # Each season gets its own bunk to camp lookup: the mapping saved with that season's master (bunk
+    # names and numbers move between seasons) layered over today's config, with number fallbacks.
     bunk_camp = _bunk_camp_map(config)
+    p_bunk_camp = dict(bunk_camp); p_bunk_camp.update({k: v for k, v in (prior_bunk_camps or {}).items() if k and v})
+    c_bunk_camp = dict(bunk_camp); c_bunk_camp.update({k: v for k, v in (current_bunk_camps or {}).items() if k and v})
     # Staff Transport rows are staff, not campers: drop them from both seasons.
     staff_prior = sum(1 for r in (prior or []) if is_staff_transport(r))
     staff_current = sum(1 for r in (current or []) if is_staff_transport(r))
@@ -145,7 +183,7 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
     returning_keys = p_keys & c_keys
     # Last season's FT CITs aged out: they cannot re-enroll, so they are neither lost nor part of
     # the retention denominator. (If one does show up again, they still count as returning.)
-    aged_out_keys = {k for k, r in p_by.items() if is_ft_cit(r, bunk_camp)} - returning_keys
+    aged_out_keys = {k for k, r in p_by.items() if is_ft_cit(r, p_bunk_camp)} - returning_keys
     eligible_keys = p_keys - aged_out_keys
     lost_keys = eligible_keys - returning_keys
     new_keys = c_keys - p_keys
@@ -227,14 +265,14 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
     camps = defaultdict(lambda: {"prior": 0, "returned": 0, "aged_out": 0, "current": 0, "returning": 0,
                                  "new": 0})
     for k, r in p_by.items():
-        c = _camp_for(r, bunk_camp)
+        c = _camp_for(r, p_bunk_camp)
         camps[c]["prior"] += 1
         if k in returning_keys:
             camps[c]["returned"] += 1
         elif k in aged_out_keys:
             camps[c]["aged_out"] += 1
     for k, r in c_by.items():
-        c = _camp_for(r, bunk_camp)
+        c = _camp_for(r, c_bunk_camp)
         camps[c]["current"] += 1
         camps[c]["returning" if k in returning_keys else "new"] += 1
     camp_order = [c.get("name") for c in (config or {}).get("camps", [])]
@@ -291,14 +329,14 @@ def compare_masters(prior: list, current: list, config: dict, families: list | N
         r = p_by[k]
         phone, email = _contact(k, r.get("name"))
         lost.append({"name": r.get("name", ""), "bunk": r.get("bunk", ""),
-                     "camp": _camp_for(r, bunk_camp), "grade": r.get("grade", ""),
+                     "camp": _camp_for(r, p_bunk_camp), "grade": r.get("grade", ""),
                      "age": _age(r), "weeks": _weeks_count(r), "phone": phone, "email": email})
     lost.sort(key=lambda x: (_bunk_sort(x["bunk"]), x["name"].lower()))
     new = []
     for k in new_keys:
         r = c_by[k]
         new.append({"name": r.get("name", ""), "bunk": r.get("bunk", ""),
-                    "camp": _camp_for(r, bunk_camp), "grade": r.get("grade", ""),
+                    "camp": _camp_for(r, c_bunk_camp), "grade": r.get("grade", ""),
                     "age": _age(r), "weeks": _weeks_count(r),
                     "sibling_returning": _last_name(r.get("name")) in p_fams})
     new.sort(key=lambda x: (_bunk_sort(x["bunk"]), x["name"].lower()))

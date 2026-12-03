@@ -17,6 +17,15 @@ season** (the master already saved in Utilities). The math lives in `analytics.p
 - `POST /api/analytics/prior/from-current` copies the saved current master into the prior slot (button "Use the
   current master as last season"), for the turn of the season when the saved master is still last year's final
   sheet and the new export has not been uploaded yet. Order matters: copy first, then upload the new export.
+- **Bunk to camp by season.** Bunk names and numbers change between seasons, so a season's camp
+  assignment cannot rely on today's Bunks & Camps list. Every saved master carries `bunk_camps`
+  (bunk name -> camp) in its meta: set at upload (`_current_bunk_camps()`), refreshed on every
+  `POST /api/config` while that master is current, and carried along by "Use the current master as
+  last season". `compare_masters(..., prior_bunk_camps, current_bunk_camps)` layers each season's
+  saved mapping over today's config; `_camp_for` then falls back to the bunk number (same number in
+  config, then the camp whose number range covers it), then FT CIT by name, then "Other". A prior
+  master uploaded by file has no saved mapping (the 2026 one relies on the number fallback, which
+  places every 2026 bunk correctly today).
 - Two counting rules from Bill (Dec 2026): **Staff Transport** rows are staff who ride the bus, dropped from
   both masters before anything is counted (`is_staff_transport`; `staff_excluded_prior/current` in the
   headline). **Last season's FT CITs aged out** (`is_ft_cit`): they stay in last season's camper count,

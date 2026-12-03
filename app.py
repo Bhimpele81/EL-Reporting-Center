@@ -242,13 +242,44 @@ def _now_eastern_stamp() -> str:
     return now.strftime(fmt).strip()
 
 
+def _current_bunk_camps() -> dict:
+    """bunk name -> camp name from the Bunks & Camps config as it stands right now."""
+    try:
+        config = _s3_load_config() or load_bunk_config(CONFIG_PATH)
+    except Exception:
+        return {}
+    out = {}
+    for camp in (config or {}).get("camps", []):
+        for b in camp.get("bunks", []):
+            if b.get("name"):
+                out[str(b["name"]).strip()] = camp.get("name") or ""
+    return out
+
+
+def _write_master_meta(meta: dict) -> None:
+    try:
+        with open(LOCAL_MASTER_META, "w") as f:
+            json.dump(meta, f)
+    except Exception:
+        pass
+    if _s3:
+        try:
+            _s3.put_object(Bucket=S3_BUCKET, Key=MASTER_META_KEY,
+                           Body=json.dumps(meta).encode("utf-8"), ContentType="application/json")
+        except ClientError:
+            pass
+
+
 def _save_master(file_bytes: bytes, filename: str, uploaded_by: str = "") -> dict:
-    """Persist the uploaded master sheet (S3 if configured, plus local copy)."""
+    """Persist the uploaded master sheet (S3 if configured, plus local copy). The bunk to camp
+    mapping in force at upload time is saved with it, because bunk names and numbers change from
+    season to season; Analytics uses it once this master becomes "last season"."""
     meta = {
         "filename":    filename or "master",
         "uploaded_at": _now_eastern_stamp(),
         "uploaded_by": uploaded_by or "",
         "size":        len(file_bytes),
+        "bunk_camps":  _current_bunk_camps(),
     }
     try:
         with open(LOCAL_MASTER, "wb") as f:
@@ -302,7 +333,8 @@ def _load_master_meta() -> dict | None:
 
 # --- Prior season master (Analytics tab): stored like the current master ---
 
-def _save_prior_master(file_bytes: bytes, filename: str, uploaded_by: str = "", label: str = "") -> dict:
+def _save_prior_master(file_bytes: bytes, filename: str, uploaded_by: str = "", label: str = "",
+                       bunk_camps: dict | None = None) -> dict:
     meta = {
         "filename":    filename or "prior master",
         "uploaded_at": _now_eastern_stamp(),
@@ -310,6 +342,8 @@ def _save_prior_master(file_bytes: bytes, filename: str, uploaded_by: str = "", 
         "size":        len(file_bytes),
         "label":       (label or "").strip(),
     }
+    if bunk_camps:
+        meta["bunk_camps"] = bunk_camps   # that season's own bunk to camp mapping
     try:
         with open(LOCAL_PRIOR_MASTER, "wb") as f:
             f.write(file_bytes)
@@ -1154,6 +1188,10 @@ def save_config():
         data = request.get_json(force=True)
         save_bunk_config(CONFIG_PATH, data)  # save locally as backup
         _s3_save_config(data)                # save to S3 for persistence
+        cur = _load_master_meta()            # the saved master's season is the one being configured
+        if cur is not None:
+            cur["bunk_camps"] = _current_bunk_camps()
+            _write_master_meta(cur)
         u = _current_user() or {}
         meta = _save_config_meta(u.get("name") or u.get("username") or "")
         return jsonify({"ok": True, **meta})
@@ -1354,7 +1392,8 @@ def api_analytics_prior_from_current():
     u = _current_user() or {}
     meta = _save_prior_master(data, cur.get("filename") or "master",
                               uploaded_by=u.get("name") or u.get("username") or "",
-                              label=str(body.get("label") or ""))
+                              label=str(body.get("label") or ""),
+                              bunk_camps=cur.get("bunk_camps") or _current_bunk_camps())
     meta["copied_from"] = cur.get("uploaded_at", "")
     return jsonify({"loaded": True, **meta})
 
@@ -1385,6 +1424,8 @@ def _analytics_payload() -> tuple:
         families = _families_load().get("families", [])
         pricing = _pricing_load()   # season labels only
         data = compare_masters(prior, current, config, families,
+                               prior_bunk_camps=pri_meta.get("bunk_camps"),
+                               current_bunk_camps=cur_meta.get("bunk_camps"),
                                prior_label=_season_label_from(pri_meta, str(pricing.get("season_label") or "Last season")),
                                current_label=_season_label_from(cur_meta, str(pricing.get("proposed_label") or "Upcoming season")))
     except Exception as e:
@@ -3965,7 +4006,7 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
         <p>Campers are matched across the two sheets by <strong>name</strong> (Last, First). Families are grouped by <strong>last name</strong>, which is close but not perfect for blended families.</p>
         <ul>
           <li><strong>Returned</strong>: on both sheets. <strong>Aged out</strong>: last season's FT CITs, who cannot re-enroll. <strong>Lost</strong>: on last season's sheet only, not counting the aged out. <strong>New</strong>: on the upcoming sheet only. <strong>Retention</strong> = returned divided by eligible (last season's count minus aged out). <strong>Staff Transport</strong> rows are staff who ride the bus and are left out of every number.</li>
-          <li><strong>Overview</strong>: headline tiles plus the by camp table. <strong>Retention</strong>: by last season's grade and bunk, and the upcoming season by grade split into returning vs new.</li>
+          <li><strong>Overview</strong>: headline tiles plus the by camp table. Bunk names and numbers change from season to season, so each master remembers the Bunks &amp; Camps list in force while it was the current master (it is refreshed every time Bunks &amp; Camps is saved). Analytics places each season's campers using that season's own list, falling back to today's list by name and then by bunk number. Only a bunk with no match at all shows as Other. <strong>Retention</strong>: by last season's grade and bunk, and the upcoming season by grade split into returning vs new.</li>
           <li><strong>Enrollment</strong>: campers per week (#1 to #8), weeks per camper, 5/4/3 day mix, and AM/PM extended care and transportation counts.</li>
           <li><strong>Lost &amp; New</strong>: the camper lists. The lost list has a search box, phone and email from Family Contacts when available, and a <strong>Download CSV</strong> button for a call or email list.</li>
         </ul>
@@ -5747,7 +5788,7 @@ function anRenderOverview(d) {
   const rows = d.by_camp.map(c => ({cells: [famEsc(c.camp), anNum(c.prior), anNum(c.returned), c.aged_out ? anNum(c.aged_out) : '', anNum(c.lost), c.rate == null ? (c.aged_out ? 'aged out' : '') : anPct(c.rate), anNum(c.new), anNum(c.current), anDelta(c.change)]}));
   rows.push({total: true, cells: ['Total', anNum(h.prior_campers), anNum(h.returning), anNum(h.aged_out), anNum(h.lost), anPct(h.retention_pct), anNum(h.new), anNum(h.current_campers), anDelta(h.change)]});
   out += anTbl(['Camp', L.prior, 'Returned', 'Aged out', 'Lost', 'Retention', 'New', L.current, 'Change'], rows);
-  out += '<div class="an-note">Campers are matched across seasons by name. "Returned", "Aged out" and "Lost" count by the camp the camper was in last season; "New" by this season\'s camp. FT CITs cannot re-enroll, so they are aged out rather than lost, and retention is returned divided by eligible (' + famEsc(L.prior) + ' minus aged out). Staff Transport rows are staff and are left out of every count' + ((h.staff_excluded_prior || h.staff_excluded_current) ? ' (' + anNum(h.staff_excluded_prior) + ' in ' + famEsc(L.prior) + ', ' + anNum(h.staff_excluded_current) + ' in ' + famEsc(L.current) + ')' : '') + '.</div>';
+  out += '<div class="an-note">Campers are matched across seasons by name. "Returned", "Aged out" and "Lost" count by the camp the camper was in last season; "New" by this season\'s camp. FT CITs cannot re-enroll, so they are aged out rather than lost, and retention is returned divided by eligible (' + famEsc(L.prior) + ' minus aged out). Each season\'s campers are placed in camps using the Bunks &amp; Camps list saved with that season\'s master, then by bunk number as a fallback, so renamed or renumbered bunks still land in the right camp. Staff Transport rows are staff and are left out of every count' + ((h.staff_excluded_prior || h.staff_excluded_current) ? ' (' + anNum(h.staff_excluded_prior) + ' in ' + famEsc(L.prior) + ', ' + anNum(h.staff_excluded_current) + ' in ' + famEsc(L.current) + ')' : '') + '.</div>';
   document.getElementById('an-overview').innerHTML = out;
 }
 
