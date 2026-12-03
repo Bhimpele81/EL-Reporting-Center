@@ -153,6 +153,12 @@ Default configuration (editable via the **Bunks & Camps** tab):
 
 ---
 
+## Tools
+
+- `tools/snapshot_to_master.py <Bunk_Snapshot.xlsx> <out.csv>`: rebuilds a master sheet from a Bunk Snapshot report, for loading a past season into Analytics when the original export is gone (extended care and driver columns are left blank).
+
+---
+
 ## Installation
 
 ```bash

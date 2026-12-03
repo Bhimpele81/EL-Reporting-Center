@@ -242,6 +242,12 @@ b1510c5 Add Pizza Order Calculator tab (from Jeanette's request)
 - **Minicamp is flat**, not calculated: `pricing.camp.mini = {5:550, 4:485, 3:440}`, identical for Early Season and Regular; edited in the "Minicamp (flat rates)" table in Rate Settings.
 - Junior 4/3-day derive from the Junior 5-day rate × day factor (single rounding) in BOTH the Rate Sheet and Calculator, not 90% of the 2nd-Grade day-rate (that double-rounded).
 - **Family-contact reports**: build reports that source `families.json` (waiting on the real sample spreadsheet to finalize import column mapping + fields).
+- **Recovering a past season's master**: the app keeps one master; uploading the next season overwrites it. If
+  a Bunk Snapshot report from the old season still exists (Recent reports, S3, or someone's download),
+  `python tools/snapshot_to_master.py <snapshot.xlsx> <out.csv>` rebuilds a master from its Report sheet
+  (name, bunk, weeks, days, age, grade; extended care and driver blank). Used Dec 2026 to rebuild the 2026
+  master from `Bunk_Snapshot_08182026.xlsx` (568 campers + 6 Staff Transport JCs; weekly and per bunk totals
+  matched the report's Totals sheet). Loaded as the Analytics last season sheet.
 - **Family Map follow-ups**: confirm the Census geocoder is reachable from Render on the first real run (if not, the next option is a small proxy or running the geocode pass locally and uploading `geocodes.json`); a heat layer or drive time rings around the camp if useful.
 - **Analytics follow-ups**: registration timing (needs a registration date column in the export), new families by zip (needs families data for the prior season too), and an optional admin override of the matched pairs when a camper's name is spelled differently across seasons.
 - Optional: disable self-registration (admin-only account creation); inline edit of username; trim `@domain` in the header too (currently only the master blue box does).
