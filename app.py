@@ -4737,13 +4737,46 @@ const WX_DESC = {
 };
 const DAYS_SHORT = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 
+// Open-Meteo is fetched from the browser first (it allows cross-origin requests and needs no key),
+// because the server on Render cannot reach it reliably. The server route is the fallback.
+const WX_URL = 'https://api.open-meteo.com/v1/forecast?latitude=40.2479&longitude=-75.1330' +
+  '&daily=temperature_2m_max,temperature_2m_min,weathercode,precipitation_probability_max,windspeed_10m_max' +
+  '&current_weather=true&temperature_unit=fahrenheit&windspeed_unit=mph&timezone=America%2FNew_York&forecast_days=5';
+async function fetchWeatherDirect() {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 10000);
+  try {
+    const res = await fetch(WX_URL, {signal: ctl.signal});
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const d = data.daily || {};
+    const num = (arr, i) => (arr && arr[i] != null) ? Math.round(arr[i]) : null;
+    const days = (d.time || []).slice(0, 5).map((date, i) => ({
+      date, high: num(d.temperature_2m_max, i), low: num(d.temperature_2m_min, i),
+      code: (d.weathercode || [])[i], pop: num(d.precipitation_probability_max, i), wind: num(d.windspeed_10m_max, i)
+    }));
+    if (!days.length) throw new Error('no daily data');
+    const cw = data.current_weather || {};
+    const current = (cw.temperature != null) ? {temp: Math.round(cw.temperature), code: cw.weathercode} : null;
+    return {days, current};
+  } finally { clearTimeout(t); }
+}
 async function loadWeather() {
   const body = document.getElementById('weather-body');
+  let data = null;
+  try { data = await fetchWeatherDirect(); } catch(e) { data = null; }
+  if (!data) {
+    try {
+      const res = await fetch('/api/weather');
+      const j = await res.json();
+      if (!res.ok || j.error || !j.days) throw new Error(j.error || 'HTTP ' + res.status);
+      data = j;
+    } catch(e) { data = null; }
+  }
+  if (!data) {
+    body.innerHTML = `<div style="color:#aaa;font-size:.82rem">Forecast unavailable</div>`;
+    return;
+  }
   try {
-    const res  = await fetch('/api/weather');
-    const data = await res.json();
-    if (data.error) throw new Error(data.error);
-
     const daysHtml = data.days.map(d => {
       const dt   = new Date(d.date + 'T12:00:00');
       const dow  = DAYS_SHORT[dt.getDay()];
@@ -4772,10 +4805,10 @@ async function loadWeather() {
     const wet = data.days.filter(d => (d.pop != null && d.pop >= 50) || RAINY.includes(d.code));
     let note;
     if (!wet.length) {
-      note = '☀️ Looks dry all week — great for outdoor activities.';
+      note = '☀️ Looks dry all week, great for outdoor activities.';
     } else {
       const names = wet.map(d => DAYS_SHORT[new Date(d.date + 'T12:00:00').getDay()]);
-      note = `🌂 Rain likely ${names.join(', ')} — plan indoor backups.`;
+      note = `🌂 Rain likely ${names.join(', ')}, plan indoor backups.`;
     }
 
     body.innerHTML = nowHtml +
