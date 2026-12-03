@@ -1328,6 +1328,24 @@ def api_analytics_prior_save():
     return jsonify({"loaded": True, **meta})
 
 
+@app.route("/api/analytics/prior/from-current", methods=["POST"])
+def api_analytics_prior_from_current():
+    """Copy the master currently saved in Utilities into the last-season slot (no re-upload needed).
+    Typical use: before the first upcoming-season export is uploaded, the saved master is still last
+    season's final sheet."""
+    data = _load_master()
+    if data is None:
+        return jsonify({"error": "No master sheet is saved in Utilities to copy."}), 404
+    cur = _load_master_meta() or {}
+    body = request.get_json(force=True, silent=True) or {}
+    u = _current_user() or {}
+    meta = _save_prior_master(data, cur.get("filename") or "master",
+                              uploaded_by=u.get("name") or u.get("username") or "",
+                              label=str(body.get("label") or ""))
+    meta["copied_from"] = cur.get("uploaded_at", "")
+    return jsonify({"loaded": True, **meta})
+
+
 @app.route("/api/analytics/prior", methods=["DELETE"])
 def api_analytics_prior_clear():
     _clear_prior_master()
@@ -3537,6 +3555,10 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
       <div class="drop-text"><strong>Click to choose</strong> or drag &amp; drop <strong>last season's</strong> master sheet</div>
       <div class="drop-meta">Same format as the regular master sheet (.csv, .xlsx, .xls). The upcoming season is read from the master saved in Utilities.</div>
     </div>
+    <div class="an-tools" style="margin:.5rem 0 0">
+      <button id="an-prior-copy" class="an-btn">📋 Use the current master as last season</button>
+      <span style="font-size:.78rem;color:#888">Copies the master saved in Utilities into the last season slot. Do this before uploading the new season's export.</span>
+    </div>
     <div id="an-prior-msg" style="font-size:.82rem;margin-top:.5rem"></div>
     <div class="snap-meta" id="an-meta" style="margin-top:.6rem"><span>📋</span><span style="flex:1">Loading…</span><button id="an-prior-clear" class="an-btn" style="display:none;color:#777;border-color:#ccd">Clear last season</button></div>
     <div class="an-subtabs" id="an-subtabs" style="display:none">
@@ -3898,7 +3920,8 @@ header{padding:0 .8rem;gap:.6rem;height:64px}
         <p>Open the <strong>📈 Analytics</strong> tab. It compares two master sheets:</p>
         <ul>
           <li><strong>Upcoming season</strong>: the master sheet already saved in <strong>Utilities</strong>. Nothing extra to do.</li>
-          <li><strong>Last season</strong>: drop last season's master export into the upload box at the top of the tab. Type a short label first (for example <strong>2026</strong>) and it is used in the column headers. It is saved on the server, so you only upload it once; use <strong>Clear last season</strong> to remove it.</li>
+          <li><strong>Last season</strong>: drop last season's master export into the upload box at the top of the tab, or, if the master saved in Utilities is still last season's final sheet, click <strong>Use the current master as last season</strong> to copy it over without re-uploading. Type a short label first (for example <strong>2026</strong>) and it is used in the column headers. It is saved on the server, so you only do this once; use <strong>Clear last season</strong> to remove it.</li>
+          <li><strong>Order matters at the turn of the season</strong>: copy or upload last season first, then upload the new season's export in Utilities. The copy button always takes whatever master is saved in Utilities at that moment.</li>
         </ul>
         <p>Re-upload the upcoming master in Utilities as registrations come in and the Analytics numbers update on the next open.</p>
       </div>
@@ -5948,6 +5971,19 @@ anPriorDrop.addEventListener('drop', e => {
   if (e.dataTransfer.files[0]) uploadPriorMaster(e.dataTransfer.files[0]);
 });
 anPriorFile.addEventListener('change', e => { if (e.target.files[0]) uploadPriorMaster(e.target.files[0]); e.target.value = ''; });
+document.getElementById('an-prior-copy').addEventListener('click', async () => {
+  const msg = document.getElementById('an-prior-msg');
+  const label = document.getElementById('an-prior-label').value || '';
+  if (anData && anData.has_prior && !confirm('Replace the saved last season master with a copy of the current master' + (label ? ' (' + label + ')' : '') + '?')) return;
+  msg.style.color = '#666'; msg.textContent = 'Copying…';
+  try {
+    const res = await fetch('/api/analytics/prior/from-current', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({label})});
+    const d = await res.json();
+    if (!res.ok || d.error) { msg.style.color = '#c0392b'; msg.textContent = d.error || 'Copy failed.'; return; }
+    msg.style.color = '#2e7d32'; msg.textContent = '✓ Current master saved as last season' + (label ? ' (' + label + ')' : '') + '. Now upload the new season\'s export in Utilities.';
+    anLoaded = false; loadAnalytics(true);
+  } catch(e) { msg.style.color = '#c0392b'; msg.textContent = 'Network error: ' + e.message; }
+});
 document.getElementById('an-prior-clear').addEventListener('click', async () => {
   if (!confirm('Remove last season\'s master sheet from the server?')) return;
   try { await fetch('/api/analytics/prior', {method: 'DELETE'}); } catch(e) {}

@@ -82,6 +82,7 @@ Staff data is seeded from `payroll_seed.json` and stored in `payroll.json` (serv
 | `/api/master` | GET / DELETE | Saved master-sheet info / remove it |
 | `/api/master/download` | GET | Download the saved master sheet |
 | `/api/analytics/prior` | GET / POST / DELETE | Last season's master sheet for Analytics (meta / upload with optional `label` / remove) |
+| `/api/analytics/prior/from-current` | POST | Copy the master saved in Utilities into the last season slot (optional `label`) |
 | `/api/analytics` | GET | Season-over-season comparison (retention, enrollment, revenue estimate, lost and new lists) |
 | `/api/analytics/lost.csv` | GET | Lost campers list as a CSV |
 | `/api/analytics/map` | GET | Family Map points (street level where geocoded, zip center otherwise), areas table, totals |

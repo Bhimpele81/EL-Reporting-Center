@@ -14,6 +14,9 @@ season** (the master already saved in Utilities). The math lives in `analytics.p
 `lost_csv`), pure functions with no Flask dependency.
 - Matching: campers by normalized "Last, First"; families approximated by last name. Camp comes from the bunk
   via `bunk_config` (`_camp_for`; unmapped bunks fall to "Other", blank to "Unassigned", FT CIT by name).
+- `POST /api/analytics/prior/from-current` copies the saved current master into the prior slot (button "Use the
+  current master as last season"), for the turn of the season when the saved master is still last year's final
+  sheet and the new export has not been uploaded yet. Order matters: copy first, then upload the new export.
 - Labels: prior = saved `label` on upload, else a 4 digit year in the filename, else `pricing.season_label`;
   current = year in the current master filename, else `pricing.proposed_label` (`_season_label_from`).
 - Revenue estimate (`_Pricer`): both seasons priced at today's `pricing.camp.tiers.Final` by week count,
